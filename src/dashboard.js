@@ -3,71 +3,98 @@
 /**
  * The termdeck TUI.
  *
- * Compact "email client" layout — hand-positioned widgets so every pane is
- * exactly the rows it needs, with zero gaps between panes:
+ *                                             ● 1 server   15:14:19
+ *                 ▀█▀ █▀▀ █▀▄ █▄█ █▀▄ █▀▀ █▀▀ █▄▀
+ *   1 all 14  2 live 6  3 exp 4 …                 / search projects
+ *   ┌ PROJECTS 14 ────────┐┌ hyperion-core ─────────────── 3 changed ┐
+ *   │▌● hyperion-core  12m││ LIVE  core platform API                 │
+ *   │ ● atlas-engine    2h││ …                                       │
+ *   │                     │└─────────────────────────────────────────┘
+ *   │                     │┌ ACTIONS ────────────────────────────────┐
+ *   │                     ││ r Run dev server   e Editor   g Commit  │
+ *   │                     │└─────────────────────────────────────────┘
+ *   │                     │┌ OUTPUT ───────────────────── following ┐
+ *   │                     ││ takes every row that is left            │
+ *   └─────────────────────┘└─────────────────────────────────────────┘
+ *    r run  X stop  tab pane  / search  ? all keys  q quit       1/14
  *
- *   +-------------------------------------------------------------------+
- *   | 15:14:19                                          ● DAEMON ON      |
- *   |                (4-line ASCII TERMDECK banner, centered            |
- *   |                 columns 0-62, rows 1-4 of the 5-row masthead)      |
- *   |                                                                    |
- *   | [ALL 14] [LIVE 6] [EXP 4] …               /search (regex) [box]   |
- *   +---------------------------------+---------------------------------+
- *   | PROJECTS (14)                   | DETAILS: hyperion-core          |
- *   |  ● hyperion-core      12m ago   |  status / path / branch / port  |
- *   |  ● atlas-engine        2h ago   +---------------------------------+
- *   |  …                              | ACTIONS [c] Claude Code …       |
- *   |                                 +---------------------------------+
- *   |                                 | OUTPUT (dev server / agents)    |
- *   |                                 |  21:04:12 ✓ vite ready 3000     |
- *   +---------------------------------+---------------------------------+
- *   | [1/14] SELECTED · keys · PANE: [PROJECTS]                         |
- *   +-------------------------------------------------------------------+
+ * computeLayout() turns the terminal size into exact rows and columns, and
+ * applyLayout() pushes them into the widgets, both at boot and on resize.
  *
- * The controller object returned by launchDashboard() keeps the same shape
- * the codebase relied on before the redesign (widgets.projectList / card /
- * logBox / buttons, servers, logView, actions, updateStatus), so the headless
- * smoke test and the auto-updater keep talking to it unchanged. Buttons live
- * inside the ACTIONS cell but stay real blessed buttons (mouse + tab focus).
+ * launchDashboard() returns a controller (widgets, servers, logView, actions,
+ * updateStatus) that the headless smoke test and the auto-updater talk to.
  */
 
-const path = require('path');const blessed = require('blessed');
+const path = require('path');
+const blessed = require('blessed');
 const contrib = require('blessed-contrib');
 
 const { DevServerManager } = require('./devServer');
 const { openInNewTerminal } = require('./terminal');
 const { LogView } = require('./logView');
-const { MODERN_STATUSES, loadConfig, loadConfigFromPath, displayPath, saveConfig } = require('./config');
-const { escapeBraces, truncate, formatTimestamp, timestamp, timeAgo } = require('./util');
-const { getGitInfo, detectStack, generateCommitMessage, commitAndPush } = require('./projectManager');
+const { MODERN_STATUSES, loadConfig, loadConfigFromPath, displayPath, saveConfig, autoDiscoverProjects } = require('./config');
+const { escapeBraces, truncate, timestamp, timeAgo } = require('./util');
+const { getGitInfoAsync, detectStack, generateCommitMessage, commitAndPush } = require('./projectManager');
 const { launchAgent, tailAgentLog, stopAllAgents, activeTails } = require('./agentManager');
 const { startMonitoring, stopMonitoring, stopAllMonitoring } = require('./processMonitor');
+const { wordmarkGrid, gridToTags, spinnerFrame } = require('./brand');
+const { showSplash } = require('./splash');
 
-const LAYOUT = { rows: 12, cols: 12, headerHeight: 8, footerHeight: 2 };
+// While loading, blessed computes its 8-colour fallback table through the same
+// cache that colour lookups use, so every exact xterm-256 colour would come back
+// as one of eight. Start from an empty cache instead.
+blessed.colors._cache = {};
+
+/** Rows reserved above and below the panes on a comfortably sized terminal. */
+const LAYOUT = { headerHeight: 5, compactHeaderHeight: 2, footerHeight: 1 };
+
+/**
+ * Exact geometry for a terminal of `cols` x `rows`. The details and actions
+ * panes only take what they need; the output pane gets everything else.
+ */
+function computeLayout(cols, rows) {
+  const compact = rows < 30 || cols < 90;
+  // Tall terminals get one blank row between the wordmark and the filters.
+  const header = compact ? LAYOUT.compactHeaderHeight : LAYOUT.headerHeight + (rows >= 36 ? 1 : 0);
+  const body = Math.max(12, rows - header - LAYOUT.footerHeight);
+  const listWidth = Math.max(24, Math.min(50, Math.floor(cols * 0.34)));
+  const actions = 5; // border + 3 rows of buttons
+  const details = body >= 26 ? 10 : Math.max(4, Math.min(8, body - actions - 5));
+  return {
+    compact,
+    header,
+    body,
+    listWidth,
+    mainWidth: Math.max(20, cols - listWidth),
+    details,
+    actions,
+    output: Math.max(3, body - details - actions),
+  };
+}
 
 /* ------------------------------------------------------------------ *
- * Theme — dark, modern palette, pastel status tags, thin borders.
+ * Theme. Every value is an exact xterm-256 colour, so what is written here
+ * is what the terminal paints: blessed rounds anything else to the nearest.
  * ------------------------------------------------------------------ */
 
 const THEME = {
-  bg: '#1e1e2e',        // base background (main screen + boxes)
-  surface: '#181825',   // slightly darker panels (output, footer)
-  text: '#cdd6f4',      // general text (light gray-white)
-  textDim: '#9399b2',   // secondary text (timestamps, labels)
-  tagCyan: '#94e2d5',   // log [termdeck] source tag
-  border: '#45475a',    // thin, unobtrusive box borders
-  accentBg: '#3b82f6',  // selected-project / focused-button highlight
-  accentFg: '#ffffff',
-  chipBg: '#2d2d3f',    // action-button / stat-chip background
+  bg: '#121212',        // screen and panes
+  raised: '#303030',    // selected row, keycaps, focused button
+  text: '#dadada',
+  textDim: '#8a8a8a',   // labels, timestamps
+  border: '#444444',
+  accent: '#87d787',    // focused pane, active filter
+  error: '#ff8787',
+  tag: '#87d7d7',       // [termdeck] log tag
 };
 
-/** Pastel status colours per modern status; `unknown` is neutral gray. */
+/** One colour per status, shared with the logo. */
 const STATUS_FG = {
-  live: '#a6e3a1',    // soft green
-  exp: '#f9e2af',     // soft yellow/orange
-  pend: '#89b4fa',    // soft blue
-  scrap: '#6c7086',   // soft gray
-  unknown: '#6c7086', // neutral gray for missing statuses
+  live: '#87d787',
+  exp: '#ffd75f',
+  pend: '#87afd7',
+  scrap: '#767676',
+  unknown: '#ff8787',
 };
 
 /** Full uppercase words shown in the DETAILS pane. */
@@ -82,7 +109,8 @@ const AGENT_LABELS = {
   kilocode: 'Kilocode',
 };
 
-const PROJECT_COLORS = ['#89b4fa', '#a6e3a1', '#f9e2af', '#f5c2e7', '#f38ba8', '#94e2d5'];
+/** Colours for the project-name prefix in the output pane. */
+const PROJECT_COLORS = ['#87afd7', '#87d787', '#ffd75f', '#d7afd7', '#ffaf87', '#87d7d7'];
 
 /** Legacy status -> short modern label, used for dots, chips and cycling. */
 const MODERN_OF = {
@@ -96,24 +124,35 @@ const MODERN_OF = {
   scrap: 'scrap',
 };
 
-const DEMO_PID = 49201;
+const { version: VERSION } = require('../package.json');
 const SAMPLE_CONFIG_PATH = path.join(__dirname, '..', 'sample-config.json');
 
-const FOOTER_KEYS =
-  '{bold}\u2191\u2193{/bold} navigate  {bold}tab{/bold} pane  {bold}s{/bold} status  {bold}/{/bold} search  {bold}r{/bold} dev  {bold}shift+x{/bold} stop  {bold}q{/bold} quit';
-const HINTS = ` ${FOOTER_KEYS} `;
+/** `[key, what it does]`, most useful first; the footer shows as many as fit. */
+const FOOTER_KEYS = [
+  ['?', 'all keys'], ['r', 'run'], ['X', 'stop'], ['e', 'editor'], ['g', 'commit'],
+  ['tab', 'pane'], ['/', 'search'], ['z', 'zoom'], ['F5', 'rescan'], ['q', 'quit'],
+];
+const HINTS = FOOTER_KEYS.map(([key, label]) => `${key} ${label}`).join('  ');
+
+/** Everything the `?` overlay lists. Keep in step with README.md. */
+const HELP_SECTIONS = [
+  ['Move', [['\u2191 \u2193', 'pick a project'], ['tab', 'next pane'], ['1-6', 'filter by status'], ['/', 'search (regex)'], ['F5', 'rescan for projects']]],
+  ['Project', [['r', 'run dev server'], ['X', 'stop dev server'], ['e', 'open in editor'], ['g', 'commit and push'], ['s', 'change status']]],
+  ['Agents', [['c', 'Claude Code'], ['x', 'Codex'], ['o', 'OpenCode'], ['f', 'Freebuff'], ['k', 'Kilocode']]],
+  ['Output', [['PgUp PgDn', 'scroll'], ['Home', 'oldest line'], ['G / End', 'follow newest'], ['z', 'zoom in / out']]],
+];
 
 /** Colour-coded demo log lines so the OUTPUT pane styling can be checked. */
 const SAMPLE_LOG_LINES = [
-  { stream: 'system', line: '{green-fg}✓{/green-fg} dev server ready on http://localhost:3000 — logs follow' },
-  { stream: 'stdout', line: '{cyan-fg}[vite]{/cyan-fg}  VITE v5.0.0 ready in 412 ms' },
-  { stream: 'stdout', line: '{green-fg}✓{/green-fg}  ➜  Local:   http://localhost:3000/' },
-  { stream: 'stdout', line: '{green-fg}✓{/green-fg}  ➜  Network: http://192.168.1.24:3000/' },
-  { stream: 'stdout', line: '{cyan-fg}[vite]{/cyan-fg}  hmr update /src/app/page.tsx 2.14s' },
-  { stream: 'stderr', line: '{red-fg}✗{/red-fg}  cache flush failed — retrying (1/3)' },
-  { stream: 'stdout', line: '{yellow-fg}⚠{/yellow-fg}  412 rate limited, backoff 800ms' },
-  { stream: 'system', line: '{cyan-fg}[claude]{/cyan-fg} analysing query-plan regression' },
-  { stream: 'system', line: '{green-fg}✓{/green-fg} cache flush recovered after retry' },
+  { stream: 'system', line: '{#87d787-fg}✓{/#87d787-fg} dev server ready on http://localhost:3000 — logs follow' },
+  { stream: 'stdout', line: '[vite]  VITE v5.0.0 ready in 412 ms' },
+  { stream: 'stdout', line: '✓  ➜  Local:   http://localhost:3000/' },
+  { stream: 'stdout', line: '✓  ➜  Network: http://192.168.1.24:3000/' },
+  { stream: 'stdout', line: '[vite]  hmr update /src/app/page.tsx 2.14s' },
+  { stream: 'stderr', line: 'cache flush failed — retrying (1/3)' },
+  { stream: 'stdout', line: '⚠  412 rate limited, backoff 800ms' },
+  { stream: 'system', line: '{#87d7d7-fg}[claude]{/#87d7d7-fg} analysing query-plan regression' },
+  { stream: 'system', line: '{#87d787-fg}✓{/#87d787-fg} cache flush recovered after retry' },
 ];
 
 /**
@@ -137,24 +176,36 @@ function statusFg(modern) {
  * @param {object} [options]
  * @param {boolean} [options.autoOpen]  open the browser when a dev server reports a URL
  * @param {boolean} [options.autoRestart]  enable/disable dev-server crash recovery
+ * @param {boolean} [options.splash]  play the launch screen
  * @param {object} [options.screenOptions] extra blessed screen options (headless tests)
  * @returns {object} controller (useful for tests)
  */
+/**
+ * blessed falls back to an 8-colour `windows-ansi` terminal on Windows, which
+ * turned every border black and every pastel into a primary. Any console that
+ * can run Node 16 speaks xterm-256color, so ask for that instead.
+ * TERMDECK_BASIC_COLORS=1 brings the old behaviour back.
+ */
+function terminalOptions({ platform = process.platform, env = process.env } = {}) {
+  if (platform !== 'win32' || env.TERM || env.TERMDECK_BASIC_COLORS) return {};
+  return { terminal: 'xterm-256color', forceUnicode: true };
+}
+
 function launchDashboard(config, options = {}) {
   const screen = blessed.screen({
     smartCSR: true,
     fullUnicode: true,
     title: 'termdeck',
     mouse: true,
-    dockBorders: true,
     autoPadding: true,
+    ...terminalOptions(),
     ...(options.screenOptions || {}),
   });
 
   const projects = config.projects;
   const runStates = new Map();
   const palette = new Map();
-  const status = { message: null, timer: null, quitArmed: false, quitTimer: null, clock: null, chip: null, search: null };
+  const status = { message: null, timer: null, quitArmed: false, quitTimer: null, clock: null, chip: null, search: null, syncedAt: null };
   const gitInfo = new Map(); // project.path -> git snapshot (branch / hash / dirty)
   const stackInfo = new Map();
   const processStats = new Map(); // project.path -> {running, pid, memory, cpu}
@@ -162,6 +213,13 @@ function launchDashboard(config, options = {}) {
   let searchActive = false;
   let searchBuffer = '';
   let gitModal = null;
+  let helpBox = null;
+  let zoomed = false; // the output pane covers the whole body
+  let selecting = false; // true while code, not the user, moves the selection
+  let splash = null;
+  let destroyed = false;
+  let spinnerTimer = null;
+  let spinnerTick = 0;
 
   const colorFor = (project) => palette.get(project.path) || THEME.text;
 
@@ -173,278 +231,158 @@ function launchDashboard(config, options = {}) {
 
   const configLoader = config.demoMode ? () => loadConfigFromPath(SAMPLE_CONFIG_PATH, {}) : () => loadConfig({});
 
+  /**
+   * Re-read the config and look for project folders that appeared since. Runs
+   * on F5 and every `discovery_interval_minutes`.
+   * @returns {string[]|null} names of the projects that were added, null on failure
+   */
+  function rescan() {
+    const fresh = configLoader();
+    if (!fresh) return null;
+    const keep = selectedProject();
+    let added = [];
+    if (!config.demoMode && fresh.root) {
+      const discovered = autoDiscoverProjects(fresh);
+      added = discovered.added;
+      if (added.length) {
+        fresh.projects = discovered.projects;
+        try { saveConfig(fresh); } catch (_) { /* keep the in-memory list */ }
+      }
+    }
+    ['root', 'devCommand', 'editorCommand', 'agentCommand', 'openBrowser'].forEach((key) => { config[key] = fresh[key]; });
+    projects.splice(0, projects.length, ...fresh.projects);
+    for (const key of [...runStates.keys()]) {
+      if (!projects.some((p) => p.path === key)) runStates.delete(key);
+    }
+    rebuildPalette();
+    status.syncedAt = new Date();
+    refreshList();
+    const index = keep ? filteredProjects().findIndex((p) => p.path === keep.path) : 0;
+    projectList.select(Math.max(0, index));
+    updateCard();
+    loadAllGit({ force: true });
+    return added.map((project) => project.name);
+  }
+
+  function rescanNow() {
+    const added = rescan();
+    if (!added) setStatus('Could not read the config file.');
+    else if (added.length) setStatus(`Found ${added.length} new: ${added.join(', ')}`);
+    else setStatus(`Rescanned ${projects.length} projects, nothing new.`);
+  }
+
+  const rescanTimer = setInterval(() => {
+    try { rescan(); } catch (_) { /* a background rescan must never crash the UI */ }
+  }, (config.discoveryIntervalMinutes || 30) * 60 * 1000);
+  if (rescanTimer.unref) rescanTimer.unref();
+
   /* ---------------------------------------------------------------- *
-   * Widgets (hand-positioned: exact rows, zero gaps between panes)
+   * Widgets. Sizes come from applyLayout(); nothing here is positioned.
    * ---------------------------------------------------------------- */
 
-  /**
-   * Shared look for a bordered panel: dark bg, thin dark-gray border,
-   * subtle label. Style is assigned before setLabel on purpose — blessed
-   * bakes style.label into the label widget when it is created.
-   */
-  function panel(el, label) {
-    el.style.border = { type: 'line', fg: THEME.border };
-    el.style.label = { fg: THEME.textDim };
+  let layout = computeLayout(screen.cols, screen.rows);
+  const tint = (color, text) => `{${color}-fg}${text}{/${color}-fg}`;
+  const dim = (text) => tint(THEME.textDim, text);
+  const plainLength = (text) => String(text).replace(/\{[^{}]*\}/g, '').length;
+
+  /** Shared look for a bordered pane. */
+  function pane(el, label) {
+    el.style.border = { type: 'line', fg: THEME.border, bg: THEME.bg };
+    el.style.label = { fg: THEME.textDim, bg: THEME.bg };
     el.style.fg = THEME.text;
     el.style.bg = THEME.bg;
-    if (label) {
-      el.headerLabel = label;
-      el.setLabel(label);
-    }
+    el.setLabel(label);
     return el;
   }
 
-/**
-   * Right-aligned header text drawn on a pane's top border. Has to be a direct
-   * screen child: blessed refuses to lay out top:-1 children of scrollable
-   * panes (projectList/card/logBox are all scrollable), so a pane-relative
-   * label would never paint. Position is derived from the pane's own geometry.
-   * Returns { widget, refresh(labelText) } so callers can re-evaluate whether the
-   * header still fits (the OUTPUT pane's label grows when logs are paused).
+  /**
+   * Right-aligned note on a pane's top border. A direct screen child, because
+   * blessed will not paint children at top:-1 of a scrollable pane.
    */
-  function paneHeaderRight(parent, content, fg = THEME.textDim) {
-    const pct = (v, fb) => {
-      const m = /^(\d+(?:\.\d+)?)%$/.exec(String(v));
-      return m ? parseFloat(m[1]) : fb;
+  function paneNote(parent) {
+    const widget = blessed.text({ parent: screen, height: 1, tags: true, content: '', style: { fg: THEME.textDim, bg: THEME.bg } });
+    let labelLength = 0;
+    let text = '';
+    const place = () => {
+      const width = plainLength(text) + 2;
+      widget.top = parent.top;
+      widget.left = parent.left + parent.width - width - 2;
+      widget.width = width;
+      widget.hidden = !text || width + labelLength + 6 > parent.width;
+      widget.setContent(` ${text} `);
     };
-    const visible = String(content).replace(/\{[^{}]*\}/g, '').length;
-    const paneWidth = pct(parent.options.width, 0);
-    const position = `${(pct(parent.options.left, 0) + paneWidth).toFixed(2)}%-${visible + 1}`;
-    const widget = blessed.text({
-      parent: screen,
-      top: parent.options.top,
-      left: position,
-      height: 1,
-      tags: true,
-      content,
-      style: { fg, bg: 'transparent' },
-    });
-    widget.refresh = (labelText) => {
-      const labelLen = String(labelText != null ? labelText : parent.headerLabel || '').replace(/\{[^{}]*\}/g, '').length;
-      const px = Math.round((paneWidth / 100) * screen.width);
-      widget.hidden = visible + 1 > px - labelLen - 4;
+    return {
+      place,
+      hide: () => { widget.hidden = true; },
+      set(next, label) {
+        text = next;
+        if (label != null) labelLength = plainLength(label);
+        place();
+      },
     };
-    widget.refresh();
-    return widget;
   }
 
-  // Two-strip header: a 5-row masthead (row 0 clock + daemon, rows 1-4 the
-  // centered ASCII banner) above a 3-row chips strip. updateHeader() is the
-  // only renderer that mutates the dynamic parts.
-  const BANNER = [
-    '\u2584\u2584\u2584\u2584\u2584\u2584\u2584 \u2584\u2584\u2584\u2584\u2584\u2584\u2584 \u2584\u2584\u2584\u2584\u2584\u2584\u2584 \u2584\u2584\u2584\u2584\u2584\u2584\u2584 \u2584\u2584\u2584\u2584\u2584\u2584  \u2584\u2584\u2584\u2584\u2584\u2584\u2584 \u2584\u2584\u2584\u2584\u2584\u2584\u2584 \u2584\u2584\u2584\u2584\u2584\u2584\u2584',
-    '\u2588\u2584\u2584 \u2584\u2584\u2588 \u2588 \u2584\u2584\u2584\u2584\u2588 \u2588 \u2584\u2584\u2584\u2584\u2588 \u2588 \u2584 \u2584 \u2588 \u2588 \u2584\u2584 \u2580\u2588 \u2588 \u2584\u2584\u2584\u2584\u2588 \u2588 \u2584\u2584\u2584\u2584\u2588 \u2588 \u2588\u2580 \u2584\u2588',
-    '  \u2588 \u2588   \u2588 \u2584\u2584\u2584\u2588\u2584 \u2588 \u2584 \u2584\u2584\u2588 \u2588 \u2588 \u2588 \u2588 \u2588 \u2588\u2584\u2580 \u2588 \u2588 \u2584\u2584\u2584\u2588\u2584 \u2588 \u2588\u2584\u2584\u2584\u2584 \u2588 \u2584 \u2580\u2588\u2584',
-    '  \u2588\u2584\u2588   \u2588\u2584\u2584\u2584\u2584\u2584\u2588 \u2588\u2584\u2588\u2584\u2584\u2584\u2588 \u2588\u2584\u2588\u2580\u2588\u2584\u2588 \u2588\u2584\u2584\u2584\u2584\u2588\u2580 \u2588\u2584\u2584\u2584\u2584\u2584\u2588 \u2588\u2584\u2584\u2584\u2584\u2584\u2588 \u2588\u2584\u2588\u2588\u2584\u2584\u2588',
-  ].join('\n');
-  const BANNER_FG = '#AAAAAA';
-  const HEADER_ROWS = 8;
-  const CHIP_STRIP_TOP = 5;
+  const masthead = blessed.box({ parent: screen, top: 0, left: 0, width: '100%', tags: true, style: { bg: THEME.bg, fg: THEME.text } });
+  const titleBox = blessed.box({ parent: masthead, left: 1, tags: true, style: { bg: THEME.bg, fg: THEME.text } });
+  const activityLabel = blessed.text({ parent: masthead, right: 1, height: 1, tags: true, content: '', style: { bg: THEME.bg, fg: THEME.textDim } });
+
   const CHIP_ORDER = ['all', 'live', 'exp', 'pend', 'unknown', 'scrap'];
-  const CHIP_LABELS = { all: 'ALL', live: 'LIVE', exp: 'EXP', pend: 'PEND', unknown: 'UNKNOWN', scrap: 'SCRAP' };
-  const CHIP_WIDTHS = { all: 8, live: 8, exp: 8, pend: 8, unknown: 12, scrap: 11 };
-  const CHIP_COLORS = { live: STATUS_FG.live, exp: STATUS_FG.exp, pend: STATUS_FG.pend, unknown: STATUS_FG.unknown, scrap: STATUS_FG.scrap };
-
-  /** `15:14:19` — 24-hour clock for the masthead (logs stay 12-hour). */
-  function h24Time(date = new Date()) {
-    const p = (n) => String(n).padStart(2, '0');
-    return `${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
-  }
-
-  const masthead = blessed.box({
-    parent: screen,
-    top: 0,
-    left: 0,
-    width: '100%',
-    height: 5,
-    tags: true,
-    style: { bg: THEME.bg, fg: THEME.text },
-  });
-
-  const clockLabel = blessed.text({
-    parent: masthead,
-    top: 0,
-    left: 1,
-    height: 1,
-    tags: true,
-    content: '',
-    style: { fg: THEME.textDim, bg: THEME.bg },
-  });
-
-  const titleBox = blessed.box({
-    parent: masthead,
-    top: 1,
-    left: 0,
-    width: '100%',
-    height: 4,
-    tags: true,
-    align: 'center',
-    valign: 'top',
-    content: BANNER,
-    style: { fg: BANNER_FG, bg: THEME.bg },
-  });
-
-  const daemonLabel = blessed.text({
-    parent: masthead,
-    top: 0,
-    right: 1,
-    height: 1,
-    tags: true,
-    content: '',
-    style: { bg: THEME.bg },
-  });
-
-  // Row 2 of the header: bordered status chips at the left, bordered search box
-  // at the right. Chips are chunky 3-row boxes so the line border closes cleanly.
-  const chipStrip = blessed.box({
-    parent: screen,
-    top: CHIP_STRIP_TOP,
-    left: 0,
-    width: '100%',
-    height: 3,
-    tags: true,
-    style: { bg: THEME.bg, fg: THEME.text },
-  });
-
-  const searchBox = blessed.box({
-    parent: chipStrip,
-    top: 0,
-    right: 1,
-    width: Math.max(18, Math.min(26, Math.floor(screen.cols * 0.26))),
-    height: 3,
-    tags: true,
-    align: 'center',
-    valign: 'middle',
-    border: { type: 'line', fg: THEME.border },
-    style: { fg: THEME.textDim, bg: THEME.bg },
-  });
-
-  let chipCursor = 0;
+  const chipStrip = blessed.box({ parent: screen, left: 0, width: '100%', height: 1, tags: true, style: { bg: THEME.bg, fg: THEME.text } });
   const chipBoxes = CHIP_ORDER.map((key) => {
-    const box = blessed.box({
-      parent: chipStrip,
-      top: 0,
-      left: chipCursor,
-      width: CHIP_WIDTHS[key],
-      height: 3,
-      tags: true,
-      align: 'center',
-      valign: 'middle',
-      border: { type: 'line', fg: THEME.border },
-      style: { fg: CHIP_COLORS[key] ? CHIP_COLORS[key] : THEME.text, bg: THEME.bg },
-    });
-    chipCursor += CHIP_WIDTHS[key] + 1;
+    const box = blessed.box({ parent: chipStrip, top: 0, height: 1, tags: true, mouse: true, style: { bg: THEME.bg, fg: THEME.textDim } });
+    box.on('click', () => setFilter(key === 'all' ? null : key));
     return box;
   });
-
-  const bodyTop = HEADER_ROWS;                 // masthead + chips strip
-  const footerHeight = 2;                      // bordered footer box
-  const bodyHeight = Math.max(6, screen.rows - bodyTop - footerHeight);
-  // Bordered buttons need 5 rows x 3 cells (15) + border(2) + label-row(0). When the
-  // window is too short (80x24 → body 14), the grid collapses to 1-line chips.
-  const large = bodyHeight >= 29;
-  const actionsHeight = large ? 18 : 8;        // border(2) + grid(5x3 or 5x1)
-  const outputHeight = Math.max(3, Math.min(large ? 6 : 4, bodyHeight - actionsHeight - (large ? 8 : 5)));
-  const cardHeight = Math.max(3, bodyHeight - actionsHeight - outputHeight);
-  const logHeight = outputHeight;
+  const searchBox = blessed.box({ parent: chipStrip, top: 0, right: 1, height: 1, tags: true, mouse: true, style: { fg: THEME.textDim, bg: THEME.bg } });
+  searchBox.on('click', () => openSearch());
 
   const projectList = blessed.list({
     parent: screen,
-    top: bodyTop,
     left: 0,
-    width: '40%',
-    height: bodyHeight,
     tags: true,
     keys: true,
     mouse: true,
     interactive: true,
     scrollable: true,
-    alwaysScroll: true,
     items: [],
     border: { type: 'line', fg: THEME.border },
+    scrollbar: { ch: ' ', style: { bg: THEME.border } },
     style: {
       bg: THEME.bg,
-      item: { fg: THEME.text, hover: { bg: '#313244' } },
-      selected: { bg: THEME.accentBg, fg: THEME.accentFg, bold: true },
+      item: { fg: THEME.text, bg: THEME.bg },
+      selected: { bg: THEME.raised, fg: '#ffffff', bold: true },
     },
   });
-  panel(projectList, ' PROJECTS ');
-  paneHeaderRight(projectList, ' SORT: RECENT ');
+  pane(projectList, ' PROJECTS ');
 
-  const rightLeft = '40%';
-  const rightWidth = '60%';
+  const card = blessed.box({ parent: screen, tags: true, scrollable: true, mouse: true, border: { type: 'line', fg: THEME.border } });
+  pane(card, ' DETAILS ');
+  const gitNote = paneNote(card);
 
-  const card = blessed.box({
-    parent: screen,
-    top: bodyTop,
-    left: rightLeft,
-    width: rightWidth,
-    height: cardHeight,
-    tags: true,
-    scrollable: true,
-    mouse: true,
-    border: { type: 'line', fg: THEME.border },
-  });
-  panel(card, ' DETAILS ');
-  const gitHeader = paneHeaderRight(card, '{#a6e3a1-fg}GIT: CLEAN{/#a6e3a1-fg}');
+  const actionsShell = blessed.box({ parent: screen, height: 5, tags: true, border: { type: 'line', fg: THEME.border } });
+  pane(actionsShell, ' ACTIONS ');
 
-  const actionsShell = blessed.box({
-    parent: screen,
-    top: bodyTop + cardHeight,
-    left: rightLeft,
-    width: rightWidth,
-    height: actionsHeight,
-    tags: true,
-    border: { type: 'line', fg: THEME.border },
-  });
-  panel(actionsShell, ' ACTIONS - r/e/c/x/o/f/k/s or [Enter] ');
-  paneHeaderRight(actionsShell, ' KEYMAP: VIM/CLI ');
+  const footer = blessed.box({ parent: screen, left: 0, width: '100%', height: 1, tags: true, style: { fg: THEME.textDim, bg: THEME.bg } });
 
-  const footerMeta = blessed.box({
-    parent: screen,
-    top: bodyTop + bodyHeight,
-    left: 0,
-    width: '100%',
-    height: 1,
-    tags: true,
-    style: { fg: THEME.textDim, bg: THEME.surface },
-  });
-  const footer = blessed.box({
-    parent: screen,
-    top: bodyTop + bodyHeight + 1,
-    left: 0,
-    width: '100%',
-    height: 1,
-    tags: true,
-    style: { fg: THEME.accentFg, bg: THEME.accentBg },
-  });
+  const buttons = {};
+  const buttonSlots = [];
 
-  function makeButton({ content, onPress }) {
+  /** `[wide label, narrow label]`; the narrow one is used on small terminals. */
+  function addButton(name, key, labels, onPress) {
     const button = blessed.button({
       parent: actionsShell,
-      top: '0%',
-      left: '0%',
-      width: '47%',
-      height: large ? 3 : 1,
-      shrink: true,
-      content,
-      align: 'center',
-      valign: 'middle',
+      height: 1,
       tags: true,
       mouse: true,
       clickable: true,
       autoFocus: false,
-      padding: large ? { left: 1, right: 1 } : {},
-      border: large ? { type: 'line', fg: THEME.border } : undefined,
       style: {
         fg: THEME.text,
-        bg: THEME.chipBg,
-        focus: { bg: THEME.accentBg, fg: THEME.accentFg, bold: true },
-        hover: { bg: THEME.accentBg, fg: THEME.accentFg, bold: true },
-        border: large ? { fg: THEME.border } : undefined,
+        bg: THEME.bg,
+        focus: { bg: THEME.raised, fg: '#ffffff', bold: true },
+        hover: { bg: THEME.raised },
       },
     });
-
     button.on('press', () => {
       let handled = false;
       try {
@@ -458,57 +396,117 @@ function launchDashboard(config, options = {}) {
         }
       }
     });
-    return button;
-  }
-
-  const buttons = {};
-
-  function addButton(name, slot, content, opts) {
-    const button = makeButton({ content, ...opts });
-    const rowH = large ? 3 : 1;
-    button.top = 1 + slot.row * rowH;
-    button.height = rowH;
-    button.left = slot.col === 0 ? '2%' : '51%';
-    button.width = '47%';
     buttons[name] = button;
-    return button;
+    buttonSlots.push({ name, key, labels, button });
   }
 
-  addButton('dev', { row: 0, col: 0 }, `{bold}[r]{/bold} Run dev server`, { onPress: () => startDevServer() });
-  addButton('editor', { row: 0, col: 1 }, `{bold}[e]{/bold} Open in editor`, { onPress: () => openTool('editor') });
-  addButton('claude', { row: 1, col: 0 }, `{bold}[c]{/bold} ${AGENT_LABELS.claude}`, { onPress: () => openTool('claude') });
-  addButton('codex', { row: 1, col: 1 }, `{bold}[x]{/bold} ${AGENT_LABELS.codex}`, { onPress: () => openTool('codex') });
-  addButton('opencode', { row: 2, col: 0 }, `{bold}[o]{/bold} ${AGENT_LABELS.opencode}`, { onPress: () => openTool('opencode') });
-  addButton('freebuff', { row: 2, col: 1 }, `{bold}[f]{/bold} ${AGENT_LABELS.freebuff}`, { onPress: () => openTool('freebuff') });
-  addButton('kilocode', { row: 3, col: 0 }, `{bold}[k]{/bold} ${AGENT_LABELS.kilocode}`, { onPress: () => openTool('kilocode') });
-  addButton('status', { row: 3, col: 1 }, `{bold}[s]{/bold} Change status`, { onPress: () => cycleStatus() });
-  addButton('git', { row: 4, col: 0 }, `{bold}[g]{/bold} Git commit & push \u25b8 git`, { onPress: openGitCommitModal });
+  addButton('dev', 'r', ['Run dev server', 'Run dev'], () => startDevServer());
+  addButton('editor', 'e', ['Open in editor', 'Editor'], () => openTool('editor'));
+  addButton('git', 'g', ['Commit & push', 'Commit'], () => openGitCommitModal());
+  addButton('claude', 'c', [AGENT_LABELS.claude, 'Claude'], () => openTool('claude'));
+  addButton('codex', 'x', [AGENT_LABELS.codex], () => openTool('codex'));
+  addButton('opencode', 'o', [AGENT_LABELS.opencode], () => openTool('opencode'));
+  addButton('freebuff', 'f', [AGENT_LABELS.freebuff], () => openTool('freebuff'));
+  addButton('kilocode', 'k', [AGENT_LABELS.kilocode], () => openTool('kilocode'));
+  addButton('status', 's', ['Change status', 'Status'], () => cycleStatus());
 
-  // Created after the buttons so tab-focus order is list -> actions -> output.
+  function drawButtons() {
+    const width = Math.floor((layout.mainWidth - 4) / 3);
+    const wide = width >= 18;
+    buttonSlots.forEach(({ key, labels, button }, index) => {
+      button.top = Math.floor(index / 3);
+      button.left = 1 + (index % 3) * width;
+      button.width = width;
+      const label = wide ? labels[0] : labels[labels.length - 1];
+      button.setContent(` {bold}${tint(THEME.accent, key)}{/bold} ${label}`);
+    });
+  }
+
+  // Created after the buttons so tab order is list -> actions -> output.
   const logBox = contrib.log({
     parent: screen,
-    top: bodyTop + cardHeight + actionsHeight,
-    left: rightLeft,
-    width: rightWidth,
-    height: logHeight,
     tags: true,
     keys: true,
     mouse: true,
-    bufferLength: 600,
     border: { type: 'line', fg: THEME.border },
-    style: { bg: THEME.surface, item: { fg: THEME.text }, selected: { fg: THEME.text, bg: '#313244' } },
+    style: { bg: THEME.bg, item: { fg: THEME.text, bg: THEME.bg }, selected: { fg: THEME.text, bg: THEME.bg } },
   });
-  panel(logBox, ' OUTPUT (dev server / agents) [ON] ');
-  const bufferHeader = paneHeaderRight(logBox, ` BUFFER: 1024L {${STATUS_FG.live}-fg}STREAM ACTIVE{/${STATUS_FG.live}-fg} `);
+  pane(logBox, ' OUTPUT ');
+  const logNote = paneNote(logBox);
 
-  const logView = new LogView(logBox, {
+  const logRows = () => Math.max(1, layout.output - 2);
+  let logTail = [];
+  // LogView hands over its whole history; the list only ever gets the last
+  // screenful, otherwise blessed leaves it parked on the oldest lines.
+  const logWindow = {
+    setItems(items) {
+      logTail = items;
+      logBox.setItems(items.slice(-logRows()));
+      // Run long lines up to the pane edge instead of dropping the last word.
+      logBox.items.filter((item) => item.wrap).forEach((item) => {
+        item.wrap = false;
+        item._clines = null; // rows are created wrapped: drop that layout and redo it
+        item.parseContent();
+      });
+    },
+    setLabel() {},
+  };
+  let logView = null; // the constructor already calls onChange
+  logView = new LogView(logWindow, {
     maxLines: 800,
     flushInterval: 120,
-    viewportHeight: () => Math.max(1, (typeof logBox.height === 'number' ? logBox.height : screen.rows) - 2),
-    onChange: () => screen.render(),
-    onLabelChange: (label) => bufferHeader.refresh(label),
-    label: ' OUTPUT (dev server / agents) [ON] ',
+    viewportHeight: logRows,
+    onChange: () => {
+      updateLogNote();
+      if (!splash) screen.render();
+    },
   });
+
+  function updateLogNote() {
+    if (!logView) return;
+    if (logView.paused) logNote.set(tint(STATUS_FG.exp, `paused${logView.pendingNew ? `, ${logView.pendingNew} new` : ''} \u00b7 G to follow`), ' OUTPUT ');
+    else logNote.set(dim('following'), ' OUTPUT ');
+  }
+
+  /** Light up the border and title of the pane that has the keyboard. */
+  function updateFocus() {
+    const active = currentPane();
+    [[projectList, 'PROJECTS'], [actionsShell, 'ACTIONS'], [logBox, 'OUTPUT']].forEach(([el, name]) => {
+      el.style.border.fg = active === name ? THEME.accent : THEME.border;
+      if (el._label) el._label.style.fg = active === name ? THEME.accent : THEME.textDim;
+    });
+  }
+
+  function applyLayout() {
+    layout = computeLayout(screen.cols, screen.rows);
+    if (zoomed) layout.output = layout.body;
+    const { compact, header, body, listWidth, mainWidth, details, actions, output } = layout;
+    masthead.height = header - 1;
+    titleBox.top = compact ? 0 : 1;
+    titleBox.height = compact ? 1 : 3;
+    titleBox.width = compact ? 8 : 41;
+    // Centred, unless the terminal is so narrow it would run into the clock.
+    titleBox.left = screen.cols >= 80 ? Math.floor((screen.cols - titleBox.width) / 2) : 1;
+    titleBox.setContent(compact
+      ? `{bold}TERM${tint(THEME.accent, 'DECK')}{/bold}`
+      : gridToTags(wordmarkGrid()).join('\n'));
+    activityLabel.top = 0; // the row above the wordmark, so the two never collide
+    chipStrip.top = header - 1;
+
+    const place = (el, top, left, width, height) => Object.assign(el, { top, left, width, height });
+    place(projectList, header, 0, listWidth, body);
+    place(card, header, listWidth, mainWidth, details);
+    place(actionsShell, header + details, listWidth, mainWidth, actions);
+    if (zoomed) place(logBox, header, 0, screen.cols, output);
+    else place(logBox, header + details + actions, listWidth, mainWidth, output);
+    [projectList, card, actionsShell].forEach((el) => { el.hidden = zoomed; });
+    footer.top = header + body;
+    drawButtons();
+    logWindow.setItems(logTail);
+    gitNote.place();
+    logNote.place();
+    if (zoomed) gitNote.hide();
+  }
 
   /* ---------------------------------------------------------------- *
    * Dev servers
@@ -522,12 +520,13 @@ function launchDashboard(config, options = {}) {
     onLog: (project, line, stream) => appendLog(project, line, stream),
     onState: (project, state) => {
       runStates.set(project.path, state);
+      syncSpinner();
       refreshList();
       updateCard();
     },
     onExit: (project, info) => {
       if (info.restart) {
-        appendLog(project, `{${STATUS_FG.exp}-fg}dev server crashed — auto-restarting ({bold}${info.attempt}/${info.max}{/bold})\u2026{/${STATUS_FG.exp}-fg}`, 'system');
+        setStatus(`${project.name} crashed, restarting (${info.attempt}/${info.max})\u2026`);
       } else {
         const detail = info.code === null || info.code === undefined ? `signal ${info.signal}` : `exit code ${info.code}`;
         appendLog(project, `{${THEME.textDim}-fg}dev server stopped (${detail}){/${THEME.textDim}-fg}`, 'system');
@@ -553,36 +552,53 @@ function launchDashboard(config, options = {}) {
   function chipData() {
     const counts = modernCounts();
     const activeKey = status.chip || 'all';
-    return CHIP_ORDER.map((key) => {
+    return CHIP_ORDER.map((key, index) => {
       const count = key === 'all' ? projects.length : counts[key] || 0;
-      return { key, label: CHIP_LABELS[key], count, active: key === activeKey, hidden: key !== 'all' && count <= 0 };
+      return { key, index, count, active: key === activeKey, hidden: key !== 'all' && key !== activeKey && count <= 0 };
     });
-  }
-
-  function searchLabel() {
-    if (searchActive) return `/search (regex): ${searchBuffer}`;
-    return status.search ? `/search (regex): ${status.search}` : '/search (regex)';
   }
 
   function updateHeader() {
-    clockLabel.setContent(` ${h24Time()}`);
-    const busy = servers.runningCount > 0 || activeTails() > 0;
-    daemonLabel.setContent(busy
-      ? `{${STATUS_FG.live}-fg}\u25cf DAEMON ON{/${STATUS_FG.live}-fg}`
-      : `{${THEME.textDim}-fg}\u25cb DAEMON OFF{/${THEME.textDim}-fg}`);
+    const running = servers.runningCount;
+    const tails = activeTails();
+    const activity = [];
+    if (running) activity.push(tint(STATUS_FG.live, `\u25cf ${running} server${running === 1 ? '' : 's'}`));
+    if (tails) activity.push(tint(STATUS_FG.exp, `\u25cf ${tails} agent${tails === 1 ? '' : 's'}`));
+    if (!activity.length) activity.push(dim('\u25cb nothing running'));
+    activity.push(tint(THEME.text, h24Time()));
+    const line = activity.join('   ');
+    activityLabel.width = plainLength(line);
+    activityLabel.setContent(line);
 
-    chipData().forEach((chip, index) => {
-      const box = chipBoxes[index];
-      if (box.hidden === chip.hidden && box.content === `${chip.label} ${chip.count}` && box.active === chip.active) return;
+    let left = 1;
+    chipData().forEach((chip) => {
+      const box = chipBoxes[chip.index];
+      const color = STATUS_FG[chip.key] || THEME.text;
+      const name = layout.compact && chip.key === 'unknown' ? '?' : chip.key;
       box.hidden = chip.hidden;
-      box.setContent(`${chip.label} ${chip.count}`);
-      box.style.bg = chip.active ? THEME.accentBg : THEME.bg;
-      box.style.fg = chip.active ? THEME.accentFg : (CHIP_COLORS[chip.key] || THEME.text);
-      box.style.bold = chip.key === 'all';
-      box.active = chip.active;
+      box.style.bg = chip.active ? THEME.raised : THEME.bg;
+      const key = layout.mainWidth + layout.listWidth >= 90 ? `${dim(chip.index + 1)} ` : '';
+      const label = ` ${key}${chip.active ? `{bold}${tint(color, name)}{/bold}` : tint(color, name)} ${dim(chip.count)} `;
+      box.left = left;
+      box.width = plainLength(label);
+      box.setContent(label);
+      if (!chip.hidden) left += box.width;
     });
 
-    searchBox.setContent(escapeBraces(searchLabel()));
+    const room = Math.max(8, screen.cols - left - 3);
+    let label;
+    if (searchActive) label = `{bold}${tint(THEME.accent, '/')}{/bold} ${escapeBraces(searchBuffer)}${tint(THEME.accent, '\u2588')}`;
+    else if (status.search) label = `${tint(THEME.accent, '/')} ${escapeBraces(status.search)}  ${dim('esc clears')}`;
+    else label = `/ ${room > 20 ? 'search projects' : 'search'}`;
+    const shown = plainLength(label.replace(/\{(open|close)\}/g, 'x'));
+    searchBox.hidden = shown > room && !searchActive;
+    searchBox.width = Math.min(room, shown);
+    searchBox.setContent(label);
+  }
+
+  /** `15:14:19`, the header clock (log lines stay on the 12-hour clock). */
+  function h24Time(date = new Date()) {
+    return [date.getHours(), date.getMinutes(), date.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
   }
 
   /** Projects after the chip (status) + search (regex on name) filters. */
@@ -606,151 +622,132 @@ function launchDashboard(config, options = {}) {
   }
 
   function listItems() {
-    const inner = Math.max(12, Math.floor(screen.cols * 0.4) - 4);
-    return filteredProjects().map((project) => {
+    const inner = layout.listWidth - 3; // borders + scrollbar
+    const list = filteredProjects();
+    const longest = Math.max(0, ...list.map((project) => project.name.length));
+    const spare = inner - 3 - longest;
+    return list.map((project) => {
       const state = runStates.get(project.path);
       const running = state && (state.status === 'running' || state.status === 'starting');
-      const modern = modernStatusOf(project);
-      const dotFg = running ? (state.status === 'running' ? STATUS_FG.live : STATUS_FG.exp) : statusFg(modern);
-      const name = escapeBraces(truncate(project.name, Math.max(6, inner - 14)));
+      const color = statusFg(modernStatusOf(project));
+      let dot = tint(color, '\u25cf');
+      if (running) dot = state.status === 'starting' ? tint(STATUS_FG.exp, '\u25b7') : tint(STATUS_FG.live, '\u25b6');
+
       const info = gitInfo.get(project.path);
-      const activity = escapeBraces(String(truncate(project.lastActivity || timeAgo(info && info.lastCommitAt) || '\u2014', 10)));
-      const pads = ' '.repeat(Math.max(0, inner - name.length - activity.length - 3));
-      return `{${dotFg}-fg}\u25cf{/${dotFg}-fg} ${name}${pads} {${THEME.textDim}-fg}${activity}{/${THEME.textDim}-fg}`;
+      const dirty = info && info.dirty && (info.dirty.added || info.dirty.removed) ? '*' : '';
+      const missing = project.missingSince != null;
+      const when = missing ? 'missing' : `${dirty}${shortAgo(project.lastActivity || timeAgo(info && info.lastCommitAt))}`;
+      const right = spare >= 0 || when.length + 12 < inner ? when : '';
+      const name = truncate(project.name, Math.max(6, inner - 4 - right.length));
+      const gap = ' '.repeat(Math.max(1, inner - 3 - name.length - right.length));
+      return ` ${dot} ${escapeBraces(name)}${gap}${tint(missing ? THEME.error : THEME.textDim, escapeBraces(right))}`;
     });
   }
 
+  /** `12m ago` -> `12m`: the column header already implies the "ago". */
+  function shortAgo(text) {
+    return String(text || '\u2014').replace(/ ago$/, '').replace('just now', 'now');
+  }
+
   function devStateLine(project, state) {
-    if (state && (state.status === 'running' || state.status === 'starting')) {
-      const where = state.url ? ` \u2192 ${escapeBraces(state.url)}` : ' \u2014 waiting for a localhost URL\u2026';
-      return ` {${STATUS_FG.live}-fg}● dev server ${state.status} (pid ${state.pid}){/${STATUS_FG.live}-fg}${where}`;
+    if (state && state.status === 'starting') return `${spinnerFrame(spinnerTick)} starting ${dim(`pid ${state.pid}, waiting for a URL`)}`;
+    if (state && state.status === 'running') {
+      return `${tint(STATUS_FG.live, '\u25b6 running')} ${escapeBraces(state.url || '')} ${dim(`pid ${state.pid}`)}`;
     }
-    if (state && state.status === 'error') {
-      return ` {#f38ba8-fg}● ${escapeBraces(truncate(state.error || 'failed to start', 50))}{/#f38ba8-fg}`;
-    }
+    if (state && state.status === 'error') return tint(THEME.error, `failed: ${escapeBraces(truncate(state.error || 'could not start', 50))}`);
     const last = servers.lastExit.get(project.path);
     if (last) {
-      const detail = last.code === null || last.code === undefined ? `signal ${last.signal}` : `exit code ${last.code}`;
-      return ` {${THEME.textDim}-fg}○ dev server stopped (${detail}){/${THEME.textDim}-fg}`;
+      const detail = last.stoppedByUs ? 'stopped' : last.code == null ? `ended by signal ${last.signal}` : `exited with code ${last.code}`;
+      return dim(`${detail}, r runs it again`);
     }
-    return ` {${THEME.textDim}-fg}○ dev server not running{/${THEME.textDim}-fg}`;
+    return dim('not running');
+  }
+
+  /** Animate the "starting" loader only while something is actually starting. */
+  function syncSpinner() {
+    const starting = [...runStates.values()].some((state) => state.status === 'starting');
+    if (starting && !spinnerTimer) {
+      spinnerTimer = setInterval(() => {
+        spinnerTick += 1;
+        const state = selectedProject() && runStates.get(selectedProject().path);
+        if (state && state.status === 'starting') updateCard();
+      }, 160);
+      if (spinnerTimer.unref) spinnerTimer.unref();
+    } else if (!starting && spinnerTimer) {
+      clearInterval(spinnerTimer);
+      spinnerTimer = null;
+    }
   }
 
   function updateCard() {
     const project = selectedProject();
     if (!project) {
-      card.setContent(` {${THEME.textDim}-fg}No projects configured. Run \`termdeck --setup\`.{/${THEME.textDim}-fg}`);
+      const why = projects.length ? 'No projects match. Press 1 for all, or esc to clear the search.' : 'No projects yet. Run `termdeck --setup`.';
+      card.setContent(` ${dim(why)}`);
+      card.setLabel(' DETAILS ');
+      gitNote.set('', '');
       screen.render();
       return;
     }
 
     const state = runStates.get(project.path) || { status: 'idle' };
     const modern = modernStatusOf(project);
-    const sFg = statusFg(modern);
-    const inner = Math.max(24, Math.floor(screen.cols * 0.6) - 4);
+    const inner = Math.max(24, layout.mainWidth - 4);
     const info = gitInfo.get(project.path);
     const stats = processStats.get(project.path);
-    const memCpu = stats && stats.memory
-      ? `${escapeBraces(stats.memory)} \u00b7 ${escapeBraces(stats.cpu || '\u2014')}`
-      : config.demoMode
-        ? `213.4 MB \u00b7 0.8% {${THEME.textDim}-fg}(demo){/${THEME.textDim}-fg}`
-        : '\u2014';
-    const dirty = info && info.dirty ? info.dirty : { added: 0, removed: 0 };
-    const dirtyLabel = dirty.added
-      ? ` {${STATUS_FG.live}-fg}+${dirty.added}{/${STATUS_FG.live}-fg}`
-      : '';
-    const dirtyLabel2 = dirty.removed
-      ? ` {#f38ba8-fg}-${dirty.removed}{/#f38ba8-fg}`
-      : '';
-    const branch = (info && info.branch) || project.branch || '\u2014';
+    const none = '\u2014';
+
+    const dirty = (info && info.dirty) || { added: 0, removed: 0 };
+    const branch = (info && info.branch) || project.branch || none;
     const hash = (info && info.commitHash) || (project.lastCommit && project.lastCommit.hash) || '';
     const msg = (info && info.commitMsg) || (project.lastCommit && project.lastCommit.message) || '';
-    const lastAt = (info && timeAgo(info.lastCommitAt)) || project.lastActivity || null;
-    const commit = `${hash} ${msg} ${lastAt ? `(${lastAt})` : ''}`.trim() || branch;
+    const when = (info && timeAgo(info.lastCommitAt)) || project.lastActivity || '';
 
-    // Unknown / missing status renders as "[?] Unknown" in neutral gray; the
-    // status button is recoloured below to prompt the user to set it.
-    const unknown = !modern;
-    const fullLabel = modern ? (STATUS_FULL[modern] || modern.toUpperCase()) : 'UNKNOWN';
-    const statusChip = unknown
-      ? `{${STATUS_FG.unknown}-fg}{bold}[?] Unknown{/bold}{/${STATUS_FG.unknown}-fg}`
-      : `{${sFg}-fg}{bold}[${modern.toUpperCase()}]{/bold} ${fullLabel}{/${sFg}-fg}`;
+    const LABEL = 9;
+    const room = inner - LABEL - 1;
+    const field = (label, value) => ` ${dim(label.padEnd(LABEL))}${value}`;
+    const plain = (value) => escapeBraces(truncate(String(value), room));
+    const fullLabel = modern ? STATUS_FULL[modern] || modern.toUpperCase() : 'NO STATUS';
+    const usage = stats && stats.memory ? `${stats.memory}, ${stats.cpu || none} CPU` : null;
+    const commitRoom = Math.max(8, room - hash.length - when.length - 3);
 
-    // Escapes plain values for blessed markup; set `raw` for values that already
-    // carry blessed tags (branch colors, mem/cpu demo suffix).
-    const row = (label, value, raw) => {
-      const v = truncate(value, Math.max(4, inner - label.length - 2));
-      return ` {${THEME.textDim}-fg}${label}{/${THEME.textDim}-fg} ${raw ? v : escapeBraces(v)}`;
-    };
-    const selector = `{${STATUS_FG.live}-fg}${escapeBraces(truncate(branch, 30))}{/${STATUS_FG.live}-fg}`;
-
-    const lines = [
-      ` {${sFg}-fg}\u25cf{/${sFg}-fg} {bold}${escapeBraces(truncate(project.name, 40))}{/bold}`,
-      ` {${THEME.textDim}-fg}${escapeBraces(truncate(project.info || '(no description)', inner - 2))}{/${THEME.textDim}-fg}`,
-      ` {${THEME.textDim}-fg}Status:{/${THEME.textDim}-fg} ${statusChip}`,
-      row('Path:', displayPath(project.path, config.root)),
-      row('Branch:', `${selector}${dirtyLabel}${dirtyLabel2}`, true),
-      row('Package mgr:', String(project.packageManager || '\u2014')),
-      row('Stack:', stackLabel(project)),
-      row('Mem/CPU:', memCpu, true),
-      row('Last commit:', commit),
-      devStateLine(project, state),
+    const about = project.info || (modern ? '' : 'press s to set one');
+    const rows = [
+      ` ${tint(statusFg(modern), `\u25cf {bold}${fullLabel}{/bold}`)}  ${escapeBraces(truncate(about, inner - fullLabel.length - 5))}`,
+      field('Server', devStateLine(project, state)),
+      field('Branch', tint(THEME.text, plain(branch))),
+      field('Commit', hash || msg ? `${tint(STATUS_FG.exp, escapeBraces(hash))} ${escapeBraces(truncate(msg, commitRoom))} ${dim(when)}` : dim('no commits yet')),
+      field('Path', plain(displayPath(project.path, config.root))),
+      field('Stack', plain(stackLabel(project))),
+      field('Port', `${project.port || none}${dim(`  via ${escapeBraces(project.packageManager || 'npm')}`)}`),
+      field('Usage', usage ? escapeBraces(usage) : dim(none)),
     ];
+    card.setContent(rows.join('\n'));
 
-    card.setContent(lines.join('\n'));
-    card.setLabel(` DETAILS: ${project.name} `);
-    const dirtyNow = Boolean(dirty && (dirty.added || dirty.removed));
-    gitHeader.setContent(dirtyNow
-      ? `{#f38ba8-fg}GIT: DIRTY{/#f38ba8-fg}`
-      : `{#a6e3a1-fg}GIT: CLEAN{/#a6e3a1-fg}`);
-    card.headerLabel = ` DETAILS: ${project.name} `;
-
-    // Visual cue while the status is unknown: red button asking to be set.
-    if (unknown) {
-      buttons.status.setContent('{bold}[s]{/bold} Change status!');
-      buttons.status.style.fg = '#f38ba8';
-      buttons.status.style.bold = true;
-    } else {
-      buttons.status.setContent(`{bold}[s]{/bold} Change status \u2192 ${fullLabel}`);
-      buttons.status.style.fg = sFg;
-      buttons.status.style.bold = false;
-    }
+    const label = ` ${truncate(project.name, Math.max(10, inner - 20))} `;
+    card.setLabel(`{bold}${tint(THEME.text, escapeBraces(label))}{/bold}`);
+    const changed = dirty.added + dirty.removed;
+    if (changed) gitNote.set(tint(STATUS_FG.exp, `${changed} changed`), label);
+    else gitNote.set(info && info.branch ? dim('clean') : '', label);
+    if (zoomed) gitNote.hide();
 
     screen.render();
   }
 
-  function footerHints() {
-    if (screen.cols >= 110) return FOOTER_KEYS;
-    if (screen.cols >= 90) return '{bold}\u2191\u2193{/bold} navigate  {bold}s{/bold} status  {bold}r{/bold} dev  {bold}shift+x{/bold} stop  {bold}q{/bold} quit';
-    return '{bold}\u2191\u2193{/bold} navigate  {bold}s{/bold} status  {bold}r{/bold} dev  {bold}q{/bold} quit';
-  }
-
-  function buildFooterRow1() {
-    const showing = ` SHOWING ${filteredProjects().length} OF ${projects.length} `;
-    const press = 'PRESS [/] FILTER';
-    const centerAt = Math.floor(screen.cols / 2) - Math.floor(press.length / 2);
-    const pad = Math.max(0, centerAt - showing.length);
-    const row = `${showing}${' '.repeat(pad)}${press}`.slice(0, screen.cols);
-    return row;
-  }
-
-  function buildFooterRow2() {
-    const sel = selectedProject();
-    const index = sel ? filteredProjects().indexOf(sel) + 1 : 0;
-    const paneLabel = currentPane();
-    const size = `${screen.cols}x${screen.rows}`;
-    const chipLabel = status.chip ? status.chip.toUpperCase() : 'ALL';
-    const search = status.search ? ` /${status.search}` : '';
-    const fixed = `[${index}/${filteredProjects().length}] SELECTED  FILTER: ${chipLabel}${search}`;
-    const hints = ` ${footerHints()} `;
-    const tail = ` PANE: [${paneLabel}] \u2502 ${size} `;
-    const row = ` ${fixed}${hints}${tail}`.slice(0, screen.cols);
-    return row;
-  }
-
   function updateFooter() {
-    footerMeta.setContent(buildFooterRow1());
-    footer.setContent(buildFooterRow2());
+    if (status.message) return;
+    const list = filteredProjects();
+    const index = list.indexOf(selectedProject()) + 1;
+    const synced = status.syncedAt ? `synced ${h24Time(status.syncedAt)}   ` : '';
+    const position = `${synced}${index}/${list.length}`;
+    let left = '';
+    for (const [key, label] of FOOTER_KEYS) {
+      const next = `${left} {bold}${tint(THEME.text, key)}{/bold} ${label} `;
+      if (plainLength(next) + position.length + 3 > screen.cols) break;
+      left = next;
+    }
+    const gap = ' '.repeat(Math.max(1, screen.cols - plainLength(left) - position.length - 1));
+    footer.setContent(`${left}${gap}${position}`);
   }
 
   function currentPane() {
@@ -758,14 +755,24 @@ function launchDashboard(config, options = {}) {
     if (focused === projectList) return 'PROJECTS';
     if (focused === logBox) return 'OUTPUT';
     if (focused && Object.values(buttons).includes(focused)) return 'ACTIONS';
-    return 'LIST';
+    return 'OTHER';
   }
 
   function refreshList() {
-    const selected = projectList.selected;
-    projectList.setItems(listItems());
-    projectList.setLabel(` PROJECTS (${projects.length}) `);
-    if (typeof selected === 'number' && selected < projects.length) projectList.select(selected);
+    const selected = projectList.selected || 0;
+    const items = listItems();
+    // select() fires the same event as a key press; without the guard every
+    // git result would re-select the row and ask for git state again.
+    selecting = true;
+    try {
+      projectList.setItems(items);
+      if (items.length) projectList.select(Math.min(selected, items.length - 1));
+    } finally {
+      selecting = false;
+    }
+    const shown = items.length === projects.length ? projects.length : `${items.length} of ${projects.length}`;
+    projectList.setLabel(` PROJECTS ${shown} `);
+    updateFocus();
     updateHeader();
     updateFooter();
     screen.render();
@@ -781,8 +788,7 @@ function launchDashboard(config, options = {}) {
   function setStatus(message) {
     if (status.timer) clearTimeout(status.timer);
     status.message = message;
-    footerMeta.setContent(buildFooterRow1());
-    footer.setContent(` {bold}${escapeBraces(message)}{/bold}`);
+    footer.setContent(` ${tint(THEME.accent, '\u25b8')} {bold}${tint(THEME.text, escapeBraces(message))}{/bold}`);
     screen.render();
 
     status.timer = setTimeout(() => {
@@ -800,13 +806,13 @@ function launchDashboard(config, options = {}) {
       // Give generic notes a cyan [termdeck] tag; lines that already carry their
       // own [tag] keep it.
       const visible = String(line).replace(/^(?:\{[^{}]*\})*/, '').replace(/^\s+/, '');
-      const tag = visible.startsWith('[') ? '' : `{${THEME.tagCyan}-fg}[termdeck]{/${THEME.tagCyan}-fg} `;
+      const tag = visible.startsWith('[') ? '' : `{${THEME.tag}-fg}[termdeck]{/${THEME.tag}-fg} `;
       logView.push(`${time} ${tag}${line}`);
       return;
     }
     const fg = colorFor(project);
-    const prefix = `{${THEME.textDim}-fg}${timestamp()}{/${THEME.textDim}-fg} ${escapeBraces(truncate(project.name, 10))}`;
-    const marker = stream === 'stderr' ? '{#f38ba8-fg}\u2717{/#f38ba8-fg} ' : '';
+    const prefix = `{${THEME.textDim}-fg}${timestamp()}{/${THEME.textDim}-fg} {${fg}-fg}${escapeBraces(truncate(project.name, 14))}{/${fg}-fg}`;
+    const marker = stream === 'stderr' ? '{#ff8787-fg}\u2717{/#ff8787-fg} ' : '';
     logView.push(`${prefix} ${marker}${escapeBraces(line)}`);
   }
 
@@ -865,10 +871,10 @@ function launchDashboard(config, options = {}) {
       height,
       tags: true,
       keys: true,
-      border: { type: 'line', fg: THEME.border },
-      style: { bg: THEME.surface, fg: THEME.text },
+      border: { type: 'line' },
+      style: { bg: THEME.bg, fg: THEME.text, border: { fg: THEME.accent, bg: THEME.bg }, label: { fg: THEME.accent, bg: THEME.bg } },
     });
-    modal.setLabel(' Git Commit Message ');
+    modal.setLabel(` Commit ${project.name} `);
     blessed.text({
       parent: modal,
       top: 1,
@@ -876,7 +882,7 @@ function launchDashboard(config, options = {}) {
       width: width - 4,
       height: 1,
       tags: true,
-      content: 'Press Enter to commit & push, Esc to cancel',
+      content: 'enter commits and pushes, esc cancels',
       style: { fg: THEME.textDim },
     });
     const textbox = blessed.textbox({
@@ -890,37 +896,28 @@ function launchDashboard(config, options = {}) {
       value: generated || 'Update project files',
       style: {
         fg: THEME.text,
-        bg: THEME.surface,
-        focus: { fg: THEME.text, bg: '#282838' },
+        bg: THEME.bg,
+        focus: { fg: THEME.text, bg: THEME.raised },
       },
     });
-    const hint = blessed.text({
+    blessed.text({
       parent: modal,
       bottom: 1,
       left: 2,
       width: width - 4,
       height: 1,
       tags: true,
-      content: "Press 'a' to auto-generate, or edit manually. Enter to commit, Esc to cancel.",
+      content: 'Stages everything in the folder. ctrl+r suggests a message again.',
       style: { fg: THEME.textDim },
     });
 
+    // A chord, not a bare letter: every plain key has to stay typeable.
     const originalListener = textbox._listener;
     textbox._listener = function(ch, key) {
-      if ((key.name === 'a' || key.name === 'A') && !key.ctrl && !key.meta) {
-        let next;
-        try {
-          next = generateCommitMessage(project.path);
-        } catch (_) {
-          next = 'Update project files';
-        }
-        if (next === null) {
-          appendLog(project, `{${STATUS_FG.exp}-fg}⚠ No changes to commit.{/${STATUS_FG.exp}-fg}`, 'system');
-          hint.setContent("Press 'a' to auto-generate, or edit manually. Enter to commit, Esc to cancel.");
-        } else {
-          textbox.setValue(next || 'Update project files');
-          hint.setContent("Auto-generated. Press 'a' to regenerate, or edit manually. Enter to commit, Esc to cancel.");
-        }
+      if (key.full === 'C-r') {
+        let next = null;
+        try { next = generateCommitMessage(project.path); } catch (_) { /* keep the default */ }
+        textbox.setValue(next || 'Update project files');
         screen.render();
         return;
       }
@@ -967,7 +964,7 @@ function launchDashboard(config, options = {}) {
         onOutput: (line, stream) => appendLog(project, line, stream),
       });
     } catch (err) {
-      appendLog(project, `{#f38ba8-fg}✗ Git operation failed: ${escapeBraces(err.message)}{/#f38ba8-fg}`, 'system');
+      appendLog(project, `{#ff8787-fg}✗ Git operation failed: ${escapeBraces(err.message)}{/#ff8787-fg}`, 'system');
       setStatus(`${project.name}: Git operation failed: ${err.message}`);
       refreshProjectGit(project, { force: true });
       return;
@@ -979,7 +976,7 @@ function launchDashboard(config, options = {}) {
       return;
     }
     if (!result.ok) {
-      appendLog(project, `{#f38ba8-fg}✗ ${escapeBraces(result.error)}{/#f38ba8-fg}`, 'system');
+      appendLog(project, `{#ff8787-fg}✗ ${escapeBraces(result.error)}{/#ff8787-fg}`, 'system');
       setStatus(`${project.name}: ${result.error}`);
       refreshProjectGit(project, { force: true });
       return;
@@ -1012,7 +1009,7 @@ function launchDashboard(config, options = {}) {
     const result = servers.start(project);
 
     if (!result.ok) {
-      appendLog(project, `{#f38ba8-fg}could not start: ${escapeBraces(result.error)}{/#f38ba8-fg}`, 'system');
+      appendLog(project, `{#ff8787-fg}could not start: ${escapeBraces(result.error)}{/#ff8787-fg}`, 'system');
       setStatus(`Could not start ${project.name}: ${result.error}`);
     } else {
       appendLog(project, `logs streaming into the OUTPUT pane — press shift+x to stop`, 'system');
@@ -1049,7 +1046,7 @@ function launchDashboard(config, options = {}) {
         appendLog(project, `{${STATUS_FG.live}-fg}new ${escapeBraces(result.terminal)} window \u2192 ${escapeBraces(displayPath(project.path, config.root))}{/${STATUS_FG.live}-fg}`, 'system');
         setStatus(`Opened editor in a new terminal window.`);
       } else {
-        appendLog(project, `{#f38ba8-fg}could not open a terminal: ${escapeBraces(result.error)}{/#f38ba8-fg}`, 'system');
+        appendLog(project, `{#ff8787-fg}could not open a terminal: ${escapeBraces(result.error)}{/#ff8787-fg}`, 'system');
         setStatus(`Could not open a terminal for ${project.name}.`);
       }
       return result;
@@ -1067,7 +1064,7 @@ function launchDashboard(config, options = {}) {
         tailAgentLog(project, kind, (line) => appendLog(project, line, 'stdout'));
       }
     } else {
-      appendLog(project, `{#f38ba8-fg}could not launch ${escapeBraces(agentName)}: ${escapeBraces(result.error)}{/#f38ba8-fg}`, 'system');
+      appendLog(project, `{#ff8787-fg}could not launch ${escapeBraces(agentName)}: ${escapeBraces(result.error)}{/#ff8787-fg}`, 'system');
       setStatus(`Could not launch ${agentName} for ${project.name}.`);
     }
     return result;
@@ -1076,14 +1073,22 @@ function launchDashboard(config, options = {}) {
   function cycleStatus() {
     const project = selectedProject();
     if (!project) return;
-    // Unknown / missing statuses enter the cycle at `exp` so a single press
-    // gives the project a real status.
-    const current = modernStatusOf(project) || 'exp';
-    const index = MODERN_STATUSES.indexOf(current);
-    const next = MODERN_STATUSES[(index + 1) % MODERN_STATUSES.length];
-    project.status = next;
-    appendLog(project, `{${THEME.tagCyan}-fg}[termdeck]{/${THEME.tagCyan}-fg} status changed to {bold}${next}{/bold}`, 'system');
-    setStatus(`${project.name}: status \u2192 ${next}`);
+    // If project is missing, offer to remove the missing status (set it to exp)
+    if (project.missingSince != null) {
+      project.status = 'exp';
+      project.missingSince = null;
+      appendLog(project, `{${THEME.tag}-fg}[termdeck]{/${THEME.tag}-fg} project recovered, status set to {bold}EXPERIMENTAL{/bold}`, 'system');
+      setStatus(`${project.name}: status recovered to EXPERIMENTAL`);
+    } else {
+      // Unknown / missing statuses enter the cycle at `exp` so a single press
+      // gives the project a real status.
+      const current = modernStatusOf(project) || 'exp';
+      const index = MODERN_STATUSES.indexOf(current);
+      const next = MODERN_STATUSES[(index + 1) % MODERN_STATUSES.length];
+      project.status = next;
+      appendLog(project, `{${THEME.tag}-fg}[termdeck]{/${THEME.tag}-fg} status changed to {bold}${next}{/bold}`, 'system');
+      setStatus(`${project.name}: status \u2192 ${next}`);
+    }
     if (!config.demoMode) {
       try { saveConfig(config); } catch (_) { /* best effort */ }
     }
@@ -1092,31 +1097,86 @@ function launchDashboard(config, options = {}) {
   }
 
   function reloadConfig() {
-    const fresh = configLoader();
-    if (!fresh) {
-      setStatus('Could not reload the config file.');
-      return;
-    }
+    if (rescan()) setStatus(`Reloaded ${projects.length} projects.`);
+    else setStatus('Could not reload the config file.');
+  }
 
-    config.root = fresh.root;
-    config.devCommand = fresh.devCommand;
-    config.editorCommand = fresh.editorCommand;
-    config.agentCommand = fresh.agentCommand;
-    config.openBrowser = fresh.openBrowser;
-    projects.splice(0, projects.length, ...fresh.projects);
-
-    for (const key of [...runStates.keys()]) {
-      if (!projects.some((p) => p.path === key)) runStates.delete(key);
-    }
-
-    rebuildPalette();
+  function setFilter(chip) {
+    status.chip = chip;
     projectList.select(0);
     refreshList();
     updateCard();
-    setStatus(`Reloaded ${projects.length} projects from ${displayPath(config.root, config.root)}`);
+  }
+
+  function openSearch() {
+    searchActive = true;
+    searchBuffer = status.search || '';
+    projectList.focus(); // so space and enter cannot press a focused button
+    updateHeader();
+    screen.render();
+  }
+
+  function closeSearch(value) {
+    searchActive = false;
+    searchBuffer = '';
+    status.search = value || null;
+    projectList.select(0);
+    projectList.focus();
+    refreshList();
+    updateCard();
+  }
+
+  /** Give the whole body to the output pane, for stack traces and long lines. */
+  function toggleZoom() {
+    zoomed = !zoomed;
+    screen.realloc();
+    applyLayout();
+    if (zoomed) logBox.focus();
+    else projectList.focus();
+    refreshList();
+    updateCard();
+  }
+
+  function toggleHelp() {
+    if (helpBox) {
+      helpBox.destroy();
+      helpBox = null;
+      screen.render();
+      return;
+    }
+    projectList.focus();
+    const twoUp = screen.cols >= 72;
+    const block = ([title, keys]) => [`{bold}${tint(THEME.accent, title)}{/bold}`, ...keys.map(([key, label]) => `{bold}${key.padEnd(11)}{/bold}${dim(label)}`), ''];
+    const pad = (text, width) => text + ' '.repeat(Math.max(0, width - plainLength(text)));
+    let lines;
+    if (twoUp) {
+      const [a, b, c, d] = HELP_SECTIONS.map(block);
+      const join = (l, r) => Array.from({ length: Math.max(l.length, r.length) }, (_, i) => `${pad(l[i] || '', 34)}${r[i] || ''}`);
+      lines = [...join(a, b), ...join(c, d)];
+    } else lines = HELP_SECTIONS.flatMap(block);
+    helpBox = blessed.box({
+      parent: screen,
+      top: 'center',
+      left: 'center',
+      width: twoUp ? 70 : Math.min(40, screen.cols),
+      height: Math.min(screen.rows, lines.length + 3),
+      tags: true,
+      scrollable: true,
+      padding: { left: 2, right: 2, top: 1 },
+      border: { type: 'line' },
+      style: { bg: THEME.bg, fg: THEME.text, border: { fg: THEME.accent, bg: THEME.bg }, label: { fg: THEME.accent, bg: THEME.bg } },
+      content: lines.join('\n'),
+    });
+    helpBox.setLabel(' KEYS ');
+    screen.render();
   }
 
   function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    if (splash) splash.close();
+    clearInterval(rescanTimer);
+    if (spinnerTimer) clearInterval(spinnerTimer);
     if (gitModal) gitModal.close();
     if (status.timer) clearTimeout(status.timer);
     if (status.quitTimer) clearTimeout(status.quitTimer);
@@ -1154,15 +1214,28 @@ function launchDashboard(config, options = {}) {
    * Git / process-monitor refresh on selection
    * ---------------------------------------------------------------- */
 
-  function refreshProjectGit(project, { force = false } = {}) {
+  /** Read git state without blocking the UI; repaints when it arrives. */
+  async function refreshProjectGit(project, { force = false } = {}) {
     if (!project || config.demoMode) return;
     refreshProjectStack(project);
-    const info = getGitInfo(project.path, { force });
+    const info = await getGitInfoAsync(project.path, { force });
+    if (destroyed) return;
     gitInfo.set(project.path, info);
-    if (selectedProject() === project) {
-      refreshList();
-      updateCard();
-    }
+    if (splash) return;
+    refreshList();
+    if (selectedProject() === project) updateCard();
+  }
+
+  /** Every project, a few at a time. `onEach` drives the launch-screen bar. */
+  async function loadAllGit({ force = false, onEach = () => {} } = {}) {
+    const queue = config.demoMode ? [] : projects.slice();
+    const worker = async () => {
+      while (queue.length && !destroyed) {
+        try { await refreshProjectGit(queue.shift(), { force }); } catch (_) { /* shown as an em-dash */ }
+        onEach();
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
   }
 
   function stopMonitor() {
@@ -1186,14 +1259,15 @@ function launchDashboard(config, options = {}) {
    * Wiring
    * ---------------------------------------------------------------- */
 
-  let selecting = false;
   const selectProject = (item, index) => {
-    if (selecting || typeof index !== 'number') { updateCard(); return; }
+    if (selecting) return;
+    if (typeof index !== 'number') { updateCard(); return; }
     const list = filteredProjects();
     if (index >= list.length) return;
     selecting = true;
     try {
       const project = list[index];
+      updateFooter();
       updateCard();
       refreshProjectGit(project);
       refreshProcessMonitor(project);
@@ -1207,92 +1281,71 @@ function launchDashboard(config, options = {}) {
   projectList.on('action', selectProject);
   projectList.on('cancel', () => updateCard());
 
-  screen.key(['q', 'C-c'], quit);
-  screen.key(['r', 'd'], () => { if (!searchActive) startDevServer(); });
-  screen.key(['e'], () => { if (!searchActive) openTool('editor'); });
-  screen.key(['s'], () => { if (!searchActive) cycleStatus(); });
-  screen.key(['c'], () => { if (!searchActive) openTool('claude'); });
-  screen.key(['x'], () => { if (!searchActive) openTool('codex'); });
-  screen.key(['o'], () => { if (!searchActive) openTool('opencode'); });
-  screen.key(['f'], () => { if (!searchActive) openTool('freebuff'); });
-  screen.key(['k'], () => { if (!searchActive) openTool('kilocode'); });
-  screen.key(['g'], () => { if (!searchActive) openGitCommitModal(); });
-  screen.key(['S-x'], () => { if (!searchActive) stopDevServer(); });
-  screen.key(['j'], () => { if (!searchActive) projectList.down(1); });
-  screen.key(['tab'], () => { if (!searchActive) screen.focusNext(); });
-  screen.key(['S-tab'], () => { if (!searchActive) screen.focusPrevious(); });
-  screen.key(['S-g', 'end'], () => logView.followTail());
-  screen.key(['pageup'], () => logView.page(-1));
-  screen.key(['pagedown'], () => logView.page(1));
-  screen.key(['S-pageup', 'home'], () => logView.scrollTop());
-
-  /* ---------------------------------------------------------------- *
-   * Filter chips: 1 = ALL, 2 = LIVE, 3 = EXP, 4 = PEND, 5 = UNKNOWN, 6 = SCRAP
-   * ---------------------------------------------------------------- */
-
-  const FILTER_KEYS = {
-    '1': null,           // ALL (clears the chip)
-    '2': 'live',
-    '3': 'exp',
-    '4': 'pend',
-    '5': 'unknown',
-    '6': 'scrap',
-  };
-  screen.on('keypress', (ch, key) => {
-    // While search mode is active, capture every keystroke for the search buffer.
-    if (searchActive) {
-      if (key.name === 'escape' || key.name === 'S-q') {
-        searchActive = false;
-        searchBuffer = '';
-        projectList.focus();
-        refreshList();
-        screen.render();
-        return;
-      }
-      if (key.name === 'return') {
-        status.search = searchBuffer || null;
-        searchActive = false;
-        searchBuffer = '';
-        projectList.focus();
-        refreshList();
-        updateCard();
-        return;
-      }
-      if (key.name === 'backspace') {
-        searchBuffer = searchBuffer.slice(0, -1);
-        updateHeader();
-        screen.render();
-        return;
-      }
-      if (ch && ch.length === 1 && ch >= ' ') {
-        searchBuffer += ch;
-        updateHeader();
-        screen.render();
-      }
-      return; // ignore everything else while search-active
-    }
-
-    // Filter chips: 1–6.
-    if (FILTER_KEYS.hasOwnProperty(ch)) {
-      status.chip = FILTER_KEYS[ch];
-      refreshList();
-      updateCard();
-    }
-
-    // "/" toggles the search input overlay.
-    if (ch === '/') {
-      searchActive = true;
-      searchBuffer = '';
-      updateHeader();
-      screen.render();
-    }
+  /** A hotkey that stays quiet while typing a search or reading an overlay. */
+  const hotkey = (keys, action) => screen.key(keys, () => {
+    if (!searchActive && !helpBox && !splash) action();
   });
 
-  screen.on('wheelup', () => logView.scrollUp(3));
-  screen.on('wheeldown', () => logView.scrollDown(3));
-  screen.on('focus', () => {
+  screen.key(['C-c'], quit);
+  hotkey(['q'], quit);
+  hotkey(['r', 'd'], startDevServer);
+  hotkey(['S-x'], stopDevServer);
+  hotkey(['f5'], rescanNow);
+  hotkey(['e'], () => openTool('editor'));
+  hotkey(['s'], cycleStatus);
+  hotkey(['c'], () => openTool('claude'));
+  hotkey(['x'], () => openTool('codex'));
+  hotkey(['o'], () => openTool('opencode'));
+  hotkey(['f'], () => openTool('freebuff'));
+  hotkey(['k'], () => openTool('kilocode'));
+  hotkey(['g'], openGitCommitModal);
+  hotkey(['z'], toggleZoom);
+  hotkey(['j'], () => projectList.down(1));
+  hotkey(['tab'], () => screen.focusNext());
+  hotkey(['S-tab'], () => screen.focusPrevious());
+  hotkey(['S-g', 'end'], () => logView.followTail());
+  hotkey(['pageup'], () => logView.page(-1));
+  hotkey(['pagedown'], () => logView.page(1));
+  hotkey(['S-pageup', 'home'], () => logView.scrollTop());
+
+  screen.on('keypress', (ch, key) => {
+    if (splash) {
+      if (key.full !== 'C-c') splash.close();
+      return;
+    }
+    if (helpBox) {
+      if (ch === '?' || key.name === 'escape' || ch === 'q') toggleHelp();
+      return;
+    }
+    if (searchActive) {
+      if (key.name === 'escape') closeSearch(null);
+      else if (key.name === 'return' || key.name === 'enter') closeSearch(searchBuffer);
+      else if (key.name === 'backspace') searchBuffer = searchBuffer.slice(0, -1);
+      else if (ch && ch.length === 1 && ch >= ' ') searchBuffer += ch;
+      updateHeader();
+      screen.render();
+      return;
+    }
+
+    if (/^[1-6]$/.test(ch || '')) setFilter(ch === '1' ? null : CHIP_ORDER[Number(ch) - 1]);
+    else if (ch === '/') openSearch();
+    else if (ch === '?') toggleHelp();
+    else if (key.name === 'escape' && status.search) closeSearch(null);
+  });
+
+  // The project list scrolls itself, so only the right-hand side moves the log.
+  const overLog = (data) => !data || data.x === undefined || zoomed || data.x >= layout.listWidth;
+  screen.on('wheelup', (data) => { if (overLog(data)) logView.scrollUp(3); });
+  screen.on('wheeldown', (data) => { if (overLog(data)) logView.scrollDown(3); });
+  screen.on('element focus', () => {
+    updateFocus();
     updateFooter();
-    screen.render();
+    if (!splash) screen.render();
+  });
+  screen.on('resize', () => {
+    applyLayout();
+    refreshList();
+    updateCard();
   });
 
   const onFatal = (err) => {
@@ -1313,11 +1366,12 @@ function launchDashboard(config, options = {}) {
    * Boot
    * ---------------------------------------------------------------- */
 
+  applyLayout();
   projectList.focus();
   refreshList();
   updateCard();
-  appendLog({ name: 'termdeck', path: '__termdeck__' }, `{bold}termdeck{/bold} ready - ${projects.length} projects discovered from ${escapeBraces(displayPath(config.root, config.root))}`, 'system');
-  appendLog({ name: 'termdeck', path: '__termdeck__' }, `pick a project and press {bold}r{/bold} for the dev server, {bold}e{/bold} for your editor, {bold}c/x/o/f/k{/bold} for an agent.`, 'system');
+  appendLog({ name: 'termdeck', path: '__termdeck__' }, `ready, ${projects.length} projects from ${escapeBraces(displayPath(config.root, config.root))}`, 'system');
+  appendLog({ name: 'termdeck', path: '__termdeck__' }, `pick a project, then {bold}r{/bold} runs it, {bold}e{/bold} opens your editor, {bold}?{/bold} lists every key`, 'system');
   if (config.demoMode) {
     const demoProject = projects[0] || { name: 'hyperion-core', path: 'demo' };
     for (const sample of SAMPLE_LOG_LINES) {
@@ -1325,17 +1379,23 @@ function launchDashboard(config, options = {}) {
     }
   }
 
-  // Staggered git-info refresh so the first git spawns do not block the
-  // initial render.  Each spawn takes ~30-60 ms on a warm filesystem.
-  let gitBootIdx = 0;
-  const gitBoot = setInterval(() => {
-    const project = projects[gitBootIdx++];
-    if (!project) { clearInterval(gitBoot); return; }
-    try { refreshProjectGit(project); } catch (_) { /* non-fatal */ }
-  }, 80);
-  if (gitBoot.unref) gitBoot.unref();
+  if (options.splash) {
+    splash = showSplash(screen, {
+      total: config.demoMode ? 0 : projects.length,
+      label: config.demoMode ? 'dealing the demo deck' : 'reading git state',
+      version: VERSION,
+      onClose: () => {
+        splash = null;
+        if (destroyed) return;
+        refreshList();
+        updateCard();
+      },
+    });
+  }
+  loadAllGit({ onEach: () => { if (splash) splash.progress(); } });
 
   status.clock = setInterval(() => {
+    if (splash) return;
     updateHeader();
     screen.render();
   }, 1000);
@@ -1348,8 +1408,6 @@ function launchDashboard(config, options = {}) {
   }, 200);
   if (bootMonitor.unref) bootMonitor.unref();
 
-  screen.render();
-  updateHeader(); // re-center the title now that geometry exists
   screen.render();
 
   // One-shot boot toast (e.g. "✨ Discovered and added 2 new projects") from
@@ -1370,8 +1428,9 @@ function launchDashboard(config, options = {}) {
     processStats,
     filteredProjects,
     updateStatus: setStatus,
-    actions: { startDevServer, stopDevServer, openTool, reloadConfig, cycleStatus, quit, destroy, selectedProject },
+    layout: () => layout,
+    actions: { rescan, setFilter, openSearch, toggleHelp, openGitCommitModal, startDevServer, stopDevServer, openTool, reloadConfig, cycleStatus, quit, destroy, selectedProject },
   };
 }
 
-module.exports = { launchDashboard, LAYOUT, HINTS, SAMPLE_LOG_LINES };
+module.exports = { launchDashboard, computeLayout, terminalOptions, LAYOUT, HINTS, SAMPLE_LOG_LINES };

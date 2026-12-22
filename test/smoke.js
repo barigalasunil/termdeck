@@ -107,11 +107,11 @@ async function main() {
     assert.ok(widgets.header, 'header widget exists');
     assert.strictEqual(widgets.title, widgets.header, 'title aliases the header (banner box)');
     const bannerText = widgets.header.getContent();
-    assert.ok(bannerText.includes('\u2584\u2584\u2584\u2584\u2584\u2584\u2584'), 'banner top row present in header');
-    assert.strictEqual([...bannerText.split('\n')[0]].length, 63, 'banner row 0 is 63 cols');
+    assert.strictEqual(bannerText.split('\n').length, 3, 'wordmark is 3 rows');
+    assert.strictEqual([...bannerText.split('\n')[0].replace(/\u001b\[[^m]*m/g, '')].length, 41, 'wordmark is 41 cols');
     const firstRow = widgets.projectList.ritems[0];
     assert.ok(firstRow.includes('fake-app'), firstRow);
-    assert.ok(firstRow.includes('{#a6e3a1-fg}●{/#a6e3a1-fg}'), firstRow);
+    assert.ok(firstRow.includes('{#87d787-fg}●{/#87d787-fg}'), firstRow);
 
     // 2. The selected project card shows name, status and description.
     const cardText = widgets.card.getContent();
@@ -120,12 +120,16 @@ async function main() {
     assert.ok(cardText.includes('LIVE'), cardText);
     assert.ok(cardText.includes('fixture dev server'), cardText);
 
+    widgets.projectList.select(1);
+    assert.ok(widgets.footer.getContent().includes('2/2'), 'footer position follows the selection');
+    widgets.projectList.select(0);
+
     // 3. CTA 1 through a REAL mouse click on the button widget.
     const devButton = widgets.buttons.dev;
     assert.ok(devButton.lpos, 'dev button has screen coordinates');
     assert.ok(devButton.getText().includes('Run dev server'), 'dev button shows its action label');
     const clickX = Math.floor((devButton.lpos.xi + devButton.lpos.xl) / 2);
-    const clickY = devButton.lpos.yi + 1;
+    const clickY = devButton.lpos.yi;
     await clickAt(clickX, clickY);
     await waitFor(() => servers.runningCount === 1, 10000, 'dev server to start');
     await waitFor(() => logView.lines.some((line) => line.includes('localhost:4599')), 30000, 'streamed logs');
@@ -140,6 +144,9 @@ async function main() {
     await sleep(200);
     assert.ok(widgets.card.getContent().includes('ghost-app'), widgets.card.getContent());
     assert.ok(widgets.card.getContent().includes('EXPERIMENTAL'), widgets.card.getContent());
+
+    const title = widgets.header;
+    assert.ok(Math.abs(title.left - (120 - title.left - title.width)) <= 1, 'title is centred');
 
     // 5. The mouse wheel pauses the log pane; shift+G resumes it.
     widgets.projectList.select(0);
@@ -157,6 +164,34 @@ async function main() {
     await pressKey(' ', { name: 'space', full: 'space' });
     assert.strictEqual(controller.screen.focused, widgets.projectList, 'activating a button hands focus back to the list');
     assert.strictEqual(servers.runningCount, 1, 'no second dev server was spawned');
+
+    // 5c. Typing in the search box must not trigger hotkeys (q used to quit).
+    await pressKey('/', { name: '/', full: '/' });
+    for (const ch of 'gho') await pressKey(ch, { name: ch, full: ch });
+    await pressKey('q', { name: 'q', full: 'q' });
+    await pressKey('', { name: 'backspace', full: 'backspace' });
+    await pressKey('\r', { name: 'return', full: 'return' });
+    assert.deepStrictEqual(controller.filteredProjects().map((p) => p.name), ['ghost-app'], 'search filters');
+    await pressKey('', { name: 'escape', full: 'escape' });
+    assert.strictEqual(controller.filteredProjects().length, 2, 'esc clears the search');
+
+    // 5d. The r key runs the dev server of the selected project.
+    actions.stopDevServer();
+    await waitFor(() => servers.runningCount === 0, 10000, 'dev server to stop');
+    await pressKey('r', { name: 'r', full: 'r' });
+    assert.strictEqual(servers.runningCount, 1, 'r starts the dev server');
+    await waitFor(() => /running/.test(widgets.card.getContent()), 30000, 'running state');
+
+    // 5e. The output pane shows the newest line, not the oldest.
+    await sleep(300);
+    const lastLine = logView.lines[logView.lines.length - 1];
+    assert.ok(widgets.logBox.ritems.includes(lastLine), 'newest log line is on screen');
+
+    // 5f. z gives the output pane the whole body and back.
+    await pressKey('z', { name: 'z', full: 'z' });
+    assert.strictEqual(widgets.logBox.width, 120, 'zoomed output is full width');
+    await pressKey('z', { name: 'z', full: 'z' });
+    assert.ok(widgets.logBox.width < 120 && !widgets.projectList.hidden, 'zoom toggles back');
 
     // 6. CTA 2/3 build a real terminal command but are not executed here.
     const { openInNewTerminal } = require('../src/terminal');

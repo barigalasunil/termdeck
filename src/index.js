@@ -10,6 +10,7 @@
  * `termdeck --reset`        delete the config file and run setup again
  * `termdeck --list`         print the configured projects and exit (no TUI)
  * `termdeck --demo`         launch with the shipped 14-project sample dataset
+ * `termdeck --no-splash`    go straight to the dashboard, no launch animation
  * `termdeck --no-open`      do not auto-open the browser for dev servers
  * `termdeck --no-update`    skip the automatic background update check
  * `termdeck --no-auto-restart`  disable dev-server crash recovery for this session
@@ -40,21 +41,25 @@ const HELP = `
     -r, --reset       Delete the config file, then run setup again
     -l, --list        Print the configured projects and exit
         --demo        Launch with the shipped 14-project sample dataset
+        --no-splash   Skip the launch animation
         --no-open     Do not open a browser when a dev server starts
         --no-update   Skip the automatic background update check
         --no-auto-restart  Disable dev-server crash recovery for this session
 
   Keys (inside the dashboard)
-    up/down, j/k      Select a project
-    r                 Run \`npm run dev\` for the selected project
-    e                 Open the project in your editor in a NEW terminal window
-    c/x/o/f/k, a      Open claude / codex / opencode / freebuff / kilocode
-    s                 Change the selected project's status
-    tab / S-tab       Cycle focus: project list -> actions -> output
-    shift+x           Stop the selected project's dev server
-    PgUp/PgDn, wheel  Scroll the dev server logs (G to follow the tail again)
-    /                 Search filter (type to filter, enter to commit)
-    1-5               Filter by status: all / live / exp / pend / scrap
+    up/down           Select a project
+    r / X             Run / stop its dev server
+    e                 Open the project in your editor
+    g                 Commit and push
+    s                 Change its status
+    c x o f k         Claude Code, Codex, OpenCode, Freebuff, Kilocode
+    tab / S-tab       Next / previous pane
+    PgUp/PgDn, wheel  Scroll the output (G follows the newest line again)
+    z                 Zoom the output pane to full size
+    /                 Search by name (regex); esc clears it
+    1-6               Filter: all / live / exp / pend / unknown / scrap
+    F5                Rescan for new projects
+    ?                 Show every key
     q                 Quit (stops every dev server it started)
 
   Discovery
@@ -67,7 +72,7 @@ const HELP = `
 `;
 
 function parseArgs(argv = []) {
-  const args = { help: false, version: false, setup: false, reset: false, scan: false, list: false, demo: false, noOpen: false, noUpdate: false, noAutoRestart: false };
+  const args = { help: false, version: false, setup: false, reset: false, scan: false, list: false, demo: false, noOpen: false, noUpdate: false, noAutoRestart: false, noSplash: false };
   for (const raw of argv) {
     const arg = String(raw);
     switch (arg) {
@@ -90,12 +95,18 @@ function parseArgs(argv = []) {
       case '--scan':
         args.scan = true;
         break;
+      case '--manage-roots':
+        args.manageRoots = true;
+        break;
       case '-l':
       case '--list':
         args.list = true;
         break;
       case '--demo':
         args.demo = true;
+        break;
+      case '--no-splash':
+        args.noSplash = true;
         break;
       case '--no-open':
         args.noOpen = true;
@@ -194,6 +205,13 @@ async function main(argv = process.argv.slice(2)) {
 
   if (needsTTY('render the dashboard')) return 1;
 
+  // --scan remembers the scanned root alongside any others.
+  config.discoveryRoots = config.discoveryRoots || [];
+  if (args.scan && config.root && !config.discoveryRoots.includes(config.root)) {
+    config.discoveryRoots.push(config.root);
+    try { saveConfig(config); } catch (_) { /* best effort */ }
+  }
+
   // Silent auto-discovery: shallow-scan the configured root on every launch
   // and fold any new project folders into the config. This is sync and fast
   // (one readdir + a couple of stats per folder, no git parsing), never
@@ -224,7 +242,7 @@ async function main(argv = process.argv.slice(2)) {
   // even when blessed has no usable terminal.
   // eslint-disable-next-line global-require
   const { launchDashboard } = require('./dashboard');
-  const controller = launchDashboard(config, { autoOpen: !args.noOpen, autoRestart: !args.noAutoRestart, bootStatus });
+  const controller = launchDashboard(config, { autoOpen: !args.noOpen, autoRestart: !args.noAutoRestart, bootStatus, splash: !args.noSplash && !process.env.TERMDECK_NO_SPLASH });
 
   // Fire-and-forget auto-update: the registry check is capped at 2s and runs
   // in the background, and any banner is routed through the TUI footer so the
@@ -232,7 +250,8 @@ async function main(argv = process.argv.slice(2)) {
   // eslint-disable-next-line global-require
   const { runAutoUpdate } = require('./updater');
   runAutoUpdate({
-    stdout: process.stdout,
+    // The dashboard owns the terminal by now: a stray write would tear it.
+    stdout: { write() {} },
     enabled: !args.noUpdate,
     onUpdating: (version) => controller.updateStatus(`Found v${version} — updating in the background…`),
   });

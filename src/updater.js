@@ -35,6 +35,17 @@ function registryUrl() {
   return process.env.TERMDECK_REGISTRY_URL || DEFAULT_REGISTRY_URL;
 }
 
+/** True when `latest` is a higher x.y.z than `current` (never downgrade). */
+function isNewer(latest, current = currentVersion()) {
+  const parts = (version) => String(version).split('-')[0].split('.').map((n) => Number(n) || 0);
+  const a = parts(latest);
+  const b = parts(current);
+  for (let i = 0; i < 3; i += 1) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+}
+
 function clientFor(url) {
   return url.indexOf('https:') === 0 ? https : http;
 }
@@ -147,7 +158,7 @@ async function runAutoUpdate(options = {}) {
 
   const latest = await fetchFn();
   if (!latest) return; // offline / timeout / registry down -> stay silent
-  if (latest === currentVersion()) return; // up to date -> stay silent
+  if (!isNewer(latest)) return; // up to date, or a local build ahead of npm
 
   const child = installUpdate({ spawn });
   if (child && typeof onUpdating === 'function') {
@@ -165,6 +176,7 @@ module.exports = {
   CHECK_TIMEOUT_MS,
   MAX_BODY_BYTES,
   currentVersion,
+  isNewer,
   registryUrl,
   fetchLatestVersion,
   installUpdate,

@@ -98,6 +98,7 @@ function normalizeProject(raw, root) {
     path: projectPath,
     status,
     info: typeof raw.info === 'string' ? raw.info : '',
+    missingSince: typeof raw.missingSince === 'string' ? raw.missingSince : null,
     // Optional per-project overrides.
     ...(raw.port ? { port: Number(raw.port) } : {}),
     ...(raw.devCommand ? { devCommand: raw.devCommand } : {}),
@@ -162,6 +163,8 @@ function loadConfigFromPath(file, { onWarn = () => {} } = {}) {
     autoRestart: parsed.autoRestart !== false,
     demoMode: parsed.demoMode === true,
     projects: parsed.projects.map((p) => normalizeProject(p, root)).filter(Boolean),
+    discoveryRoots: parsed.discovery_roots || [],
+    discoveryIntervalMinutes: parsed.discovery_interval_minutes !== undefined ? parsed.discovery_interval_minutes : 30,
   };
 }
 
@@ -212,11 +215,14 @@ function saveConfig(config) {
     ...(config.autoRestart !== undefined && !config.autoRestart ? { autoRestart: false } : {}),
     createdAt: config.createdAt || now,
     updatedAt: now,
+    discovery_roots: config.discoveryRoots || [],
+    discovery_interval_minutes: config.discoveryIntervalMinutes || 30,
     projects: config.projects.map((p) => ({
       name: p.name,
       path: p.path,
       status: p.status,
       info: p.info,
+      missingSince: p.missingSince,
       ...pickOverrides(p),
     })),
   };

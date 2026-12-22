@@ -19,6 +19,8 @@ const { timeAgo } = require('./util');
 
 const GIT_CACHE_TTL_MS = 30000;
 const GIT_TIMEOUT_MS = 4000;
+/** commit runs hooks and push waits for the network, so both get longer. */
+const GIT_WRITE_TIMEOUT_MS = 120000;
 const STACK_CACHE_TTL_MS = 30000;
 
 /** projectPath -> { fetchedAt, info }. Private; use clearGitCache() in tests. */
@@ -42,7 +44,7 @@ function runGitResult(args, cwd, { spawn = crossSpawn.sync } = {}) {
     result = spawn('git', args, {
       cwd,
       encoding: 'utf8',
-      timeout: GIT_TIMEOUT_MS,
+      timeout: ['commit', 'push'].includes(args[0]) ? GIT_WRITE_TIMEOUT_MS : GIT_TIMEOUT_MS,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -199,6 +201,49 @@ function getGitInfo(projectPath, { force = false, git = null } = {}) {
 
   const info = readGitInfo(projectPath, git ? { git } : {});
   cache.set(projectPath, { fetchedAt: now, info });
+  return info;
+}
+
+/** `git <args>` without blocking the event loop; trimmed stdout or null. */
+function runGitAsync(args, cwd) {
+  return new Promise((resolve) => {
+    let child;
+    let stdout = '';
+    let timer = null;
+    const finish = (value) => {
+      clearTimeout(timer);
+      resolve(value);
+    };
+    try {
+      child = crossSpawn('git', args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (_) {
+      finish(null);
+      return;
+    }
+    timer = setTimeout(() => { child.kill(); finish(null); }, GIT_TIMEOUT_MS);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.on('error', () => finish(null));
+    child.on('close', (code) => finish(code === 0 ? stdout.trim() : null));
+  });
+}
+
+/** getGitInfo() for the UI thread: same cache, same shape, never blocks. */
+async function getGitInfoAsync(projectPath, { force = false, git = runGitAsync } = {}) {
+  const hit = force ? null : cache.get(projectPath);
+  if (hit && Date.now() - hit.fetchedAt < GIT_CACHE_TTL_MS) return hit.info;
+
+  let info = { branch: null, commitHash: null, commitMsg: null, lastCommitAt: null, dirty: { added: 0, removed: 0 } };
+  if ((await git(['rev-parse', '--is-inside-work-tree'], projectPath)) === 'true') {
+    const [branch, commit, porcelain] = await Promise.all([
+      git(['rev-parse', '--abbrev-ref', 'HEAD'], projectPath),
+      git(['log', '-1', '--pretty=%h%n%cI%n%s'], projectPath),
+      git(['status', '--porcelain'], projectPath),
+    ]);
+    const [commitHash = null, lastCommitAt = null, commitMsg = null] = commit ? commit.split('\n') : [];
+    info = { branch, commitHash, commitMsg, lastCommitAt, dirty: parseDirtyState(porcelain) };
+  }
+  cache.set(projectPath, { fetchedAt: Date.now(), info });
   return info;
 }
 
@@ -468,6 +513,7 @@ module.exports = {
   parseDirtyState,
   readGitInfo,
   getGitInfo,
+  getGitInfoAsync,
   getLastActivity,
   detectStack,
   parseDiffStat,
