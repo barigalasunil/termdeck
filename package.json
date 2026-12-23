@@ -1,16 +1,14 @@
 {
   "name": "termdeck-cli",
   "version": "2.1.0",
-  "description": "Terminal project control: a multi-pane TUI to manage your local dev projects — dev servers, git state, process stats, and AI coding agents.",
+  "description": "Terminal app that runs your local projects from the keyboard.",
   "keywords": [
     "cli",
     "tui",
-    "dashboard",
-    "blessed",
-    "blessed-contrib",
+    "terminal",
     "dev-server",
     "projects",
-    "agents"
+    "git"
   ],
   "license": "MIT",
   "author": "Sunil (https://github.com/barigalasunil)",
@@ -37,13 +35,11 @@
   "scripts": {
     "start": "node src/index.js",
     "test": "node test/run.js",
-    "smoke": "node test/smoke.js",
-    "brand": "node scripts/build-brand.js"
+    "smoke": "node test/smoke.js"
   },
   "dependencies": {
     "blessed": "^0.1.81",
-    "blessed-contrib": "^4.11.0",
-    "cross-spawn": "^7.0.3",
+    "cross-spawn": "^7.1.2",
     "inquirer": "^8.2.6",
     "open": "^8.4.2",
     "pidusage": "^3.0.2"

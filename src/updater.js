@@ -151,7 +151,7 @@ async function runAutoUpdate(options = {}) {
   if (!enabled) return;
 
   try {
-    stdout.write('✨ Checking for updates\u2026\n');
+    stdout.write('Checking for updates\u2026\n');
   } catch (_) {
     /* terminal already gone - nothing to tell the user */
   }

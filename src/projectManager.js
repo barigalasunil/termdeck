@@ -15,13 +15,27 @@
 const fs = require('fs');
 const path = require('path');
 const crossSpawn = require('cross-spawn');
-const { timeAgo } = require('./util');
+const { timeAgo, which } = require('./util');
 
 const GIT_CACHE_TTL_MS = 30000;
 const GIT_TIMEOUT_MS = 4000;
 /** commit runs hooks and push waits for the network, so both get longer. */
 const GIT_WRITE_TIMEOUT_MS = 120000;
 const STACK_CACHE_TTL_MS = 30000;
+
+/**
+ * Windows looks in the working directory before PATH, and git runs inside every
+ * project folder, so a repo shipping its own git.exe would get it executed.
+ * Resolving git from PATH once avoids that.
+ */
+const GIT_BIN = (process.platform === 'win32' && which('git')) || 'git';
+
+/** Names that nearly always hold credentials. `.env.example` and friends are fine. */
+const SECRET_FILE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]+)?|\.npmrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json|service-account[^/]*\.json|[^/]+\.(pem|key|pfx|p12))$/i;
+
+function findSecretFiles(files) {
+  return files.map((file) => file.trim().replace(/^"|"$/g, '')).filter((file) => SECRET_FILE.test(file));
+}
 
 /** projectPath -> { fetchedAt, info }. Private; use clearGitCache() in tests. */
 const cache = new Map();
@@ -41,7 +55,7 @@ const STACK_PACKAGE_NAMES = {
 function runGitResult(args, cwd, { spawn = crossSpawn.sync } = {}) {
   let result;
   try {
-    result = spawn('git', args, {
+    result = spawn(GIT_BIN, args, {
       cwd,
       encoding: 'utf8',
       timeout: ['commit', 'push'].includes(args[0]) ? GIT_WRITE_TIMEOUT_MS : GIT_TIMEOUT_MS,
@@ -215,7 +229,7 @@ function runGitAsync(args, cwd) {
       resolve(value);
     };
     try {
-      child = crossSpawn('git', args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      child = crossSpawn(GIT_BIN, ['-c', 'core.fsmonitor=false', ...args], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     } catch (_) {
       finish(null);
       return;
@@ -434,6 +448,13 @@ function commitAndPush(projectPath, commitMessage, { git = runGit, onOutput = nu
     return { ok: false, warning: 'No changes to commit.' };
   }
 
+  // `git add .` takes everything, so stop before a new secret gets pushed.
+  const untracked = safeGitOutput(git, ['ls-files', '--others', '--exclude-standard'], projectPath);
+  const secrets = typeof untracked === 'string' ? findSecretFiles(untracked.split(/\r?\n/)) : [];
+  if (secrets.length) {
+    return { ok: false, error: `Not committed: ${secrets.join(', ')} looks like a secret. Add it to .gitignore, or commit it with git yourself.` };
+  }
+
   const addResult = runInjectedGitResult(['add', '.'], projectPath, git);
   for (const item of outputLines(addResult)) {
     if (onOutput) onOutput(item.line, item.stream);
@@ -520,5 +541,6 @@ module.exports = {
   buildCommitMessage,
   generateCommitMessage,
   commitAndPush,
+  findSecretFiles,
   scanProjects,
 };

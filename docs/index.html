@@ -3,107 +3,87 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TermDeck: every local project, one terminal</title>
-<meta name="description" content="Run dev servers, watch logs, check git and launch coding agents for all your local projects from one terminal dashboard.">
+<title>termdeck</title>
+<meta name="description" content="A terminal app that runs your local projects from the keyboard.">
 <link rel="canonical" href="https://barigalasunil.github.io/termdeck/">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<meta name="theme-color" content="#121212">
-
-<!-- Link preview: Slack, Discord, LinkedIn, WhatsApp, Facebook, iMessage -->
+<meta name="theme-color" content="#1f5b43">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="TermDeck">
+<meta property="og:site_name" content="termdeck">
 <meta property="og:url" content="https://barigalasunil.github.io/termdeck/">
-<meta property="og:title" content="TermDeck: every local project, one terminal">
-<meta property="og:description" content="Run dev servers, watch logs, check git and launch coding agents for all your local projects.">
-<meta property="og:image" content="https://barigalasunil.github.io/termdeck/social-preview.png">
+<meta property="og:title" content="termdeck">
+<meta property="og:description" content="A terminal app that runs your local projects from the keyboard.">
+<meta property="og:image" content="https://barigalasunil.github.io/termdeck/social-preview.png?v=2">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="The TermDeck logo beside a screenshot of its terminal dashboard">
-<!-- X / Twitter -->
+<meta property="og:image:alt" content="A hand of playing cards, one per shortcut: r run, e edit, g commit, c claude, z zoom">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="TermDeck: every local project, one terminal">
-<meta name="twitter:description" content="Run dev servers, watch logs, check git and launch coding agents for all your local projects.">
-<meta name="twitter:image" content="https://barigalasunil.github.io/termdeck/social-preview.png">
-
+<meta name="twitter:title" content="termdeck">
+<meta name="twitter:description" content="A terminal app that runs your local projects from the keyboard.">
+<meta name="twitter:image" content="https://barigalasunil.github.io/termdeck/social-preview.png?v=2">
 <style>
-@font-face{font-family:"JetBrains Mono";src:url(fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2");font-weight:400;font-display:swap}
-@font-face{font-family:"JetBrains Mono";src:url(fonts/jetbrains-mono-latin-700-normal.woff2) format("woff2");font-weight:700;font-display:swap}
-:root{--ink:#121212;--raised:#262626;--line:#444;--text:#dadada;--dim:#9e9e9e;--live:#87d787;--exp:#ffd75f;--pend:#87afd7}
+@font-face{font-family:Besley;src:url(fonts/besley-latin-500-normal.woff2) format("woff2");font-weight:500;font-display:swap}
+@font-face{font-family:Besley;src:url(fonts/besley-latin-800-normal.woff2) format("woff2");font-weight:800;font-display:swap}
+:root{--felt:#1f5b43;--edge:#123a2a;--face:#fdfcf7;--ink:#1b1b1b;--red:#c8232c;--soft:#cfe0d6}
 *{box-sizing:border-box;margin:0}
-html{color-scheme:dark}
-body{background:var(--ink);color:var(--text);font:16px/1.65 "JetBrains Mono",ui-monospace,Consolas,monospace;padding:clamp(24px,6vw,72px) clamp(20px,5vw,64px)}
-main,footer{max-width:1120px;margin:0 auto}
-a{color:var(--live);text-underline-offset:4px}
-:focus-visible{outline:2px solid var(--live);outline-offset:3px}
-.hero{display:flex;gap:clamp(20px,4vw,48px);align-items:center;flex-wrap:wrap}
-.mark{width:clamp(96px,14vw,162px);flex:none}
-.word{width:min(451px,100%);display:block}
-h1{font-size:inherit;font-weight:400}
-.lead{font-size:clamp(18px,2.2vw,23px);line-height:1.5;max-width:34ch;margin-top:20px}
-.install{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin:40px 0 48px}
-.install code{font:inherit;background:var(--raised);padding:12px 16px;border-radius:4px}
-.install code::before{content:"$ ";color:var(--dim)}
-button{font:inherit;font-weight:700;color:var(--ink);background:var(--live);border:0;border-radius:4px;padding:12px 18px;cursor:pointer;min-width:7em}
-button:hover{background:#afffaf}
-.shot{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:8px}
-h2{font-size:18px;margin:56px 0 16px}
-.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px 40px;padding:0;list-style:none}
-.keys li{display:flex;gap:16px;color:var(--dim)}
-.keys kbd{font:inherit;font-weight:700;color:var(--text);min-width:5ch}
-footer{margin-top:72px;color:var(--dim);display:flex;gap:8px 32px;flex-wrap:wrap}
-@media (prefers-reduced-motion:no-preference){.cursor{animation:blink 1.1s step-end infinite}@keyframes blink{50%{opacity:0}}}
+body{background:var(--felt);color:var(--face);font:500 18px/1.6 Besley,Georgia,serif;overflow-x:hidden}
+main,footer{max-width:1080px;margin:0 auto;padding:0 24px}
+a{color:inherit;text-underline-offset:3px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid var(--face);outline-offset:3px}
+h1{font-size:clamp(58px,14vw,150px);line-height:1;font-weight:800;letter-spacing:-.02em;padding-top:clamp(36px,7vw,80px)}
+.what{font-size:clamp(20px,2.6vw,27px);line-height:1.45;max-width:31em;margin-top:18px}
+pre{font:17px/1.6 ui-monospace,Consolas,Menlo,monospace;margin-top:28px;white-space:pre-wrap;user-select:all}
+.hand{list-style:none;display:flex;justify-content:center;padding:0;margin:clamp(48px,8vw,88px) 0 clamp(56px,8vw,96px)}
+.hand li{position:relative;flex:none;width:168px;height:236px;margin-left:-52px;padding:12px 14px;border:2px solid var(--edge);border-radius:11px;background:var(--face);color:var(--ink);transform:translateY(calc(var(--i)*var(--i)*5px)) rotate(calc(var(--i)*5deg));transition:transform .16s ease-out}
+.hand li:first-child{margin-left:0}
+.hand li:nth-child(even){color:var(--red)}
+.hand li:hover{transform:translateY(calc(var(--i)*var(--i)*5px - 26px)) rotate(calc(var(--i)*5deg))}
+.hand b{display:block;font-size:32px;line-height:1;font-weight:800}
+.hand span{display:block;font-size:15px;line-height:1.25;margin-top:7px;max-width:5.6em}
+code{white-space:nowrap}
+img{display:block;width:100%;height:auto}
+.notes{columns:2;column-gap:56px;margin:clamp(40px,6vw,72px) 0 0}
+.notes p{break-inside:avoid;margin-bottom:1.1em}
+footer{padding-top:40px;padding-bottom:56px;color:var(--soft)}
+@media (max-width:820px){
+  .hand{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .hand li,.hand li:hover{width:auto;height:auto;aspect-ratio:5/7;margin:0;padding:8px 9px;transform:none}
+  .hand b{font-size:26px}.hand span{font-size:13px;margin-top:4px}
+  .notes{columns:1}
+}
+@media (prefers-reduced-motion:reduce){.hand li{transition:none}}
 </style>
 </head>
 <body>
 <main>
-  <div class="hero">
-    <svg class="mark" viewBox="0 0 18 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="#87afd7" d="M7 0h10v1h-10zM6 1h12v1h-12zM16 2h2v1h-2zM16 3h2v1h-2zM16 4h2v1h-2zM16 5h2v1h-2zM16 6h2v1h-2zM16 7h2v1h-2zM16 8h2v1h-2zM16 9h1v1h-1z"/><path fill="#ffd75f" d="M4 3h10v1h-10zM3 4h12v1h-12zM13 5h2v1h-2zM13 6h2v1h-2zM13 7h2v1h-2zM13 8h2v1h-2zM13 9h2v1h-2zM13 10h2v1h-2zM13 11h2v1h-2zM13 12h1v1h-1z"/><path fill="#87d787" d="M1 6h10v1h-10zM0 7h12v1h-12zM0 8h2v1h-2zM4 8h8v1h-8zM0 9h3v1h-3zM5 9h7v1h-7zM0 10h4v1h-4zM6 10h6v1h-6zM0 11h3v1h-3zM5 11h7v1h-7zM0 12h2v1h-2zM4 12h8v1h-8zM0 13h12v1h-12zM0 14h12v1h-12zM1 15h10v1h-10z"/><path fill="#121212" d="M2 8h2v1h-2zM3 9h2v1h-2zM4 10h2v1h-2zM3 11h2v1h-2zM2 12h2v1h-2z"/><path class="cursor" fill="#121212" d="M7 13h1v1h-1zM8 13h1v1h-1zM9 13h1v1h-1z"/></svg>
-    <div>
-      <h1><svg class="word" viewBox="0 0 41 6" shape-rendering="crispEdges" role="img" aria-label="TermDeck"><path fill="#dadada" d="M0 0h5v1h-5zM6 0h4v1h-4zM11 0h3v1h-3zM16 0h1v1h-1zM20 0h1v1h-1zM2 1h1v1h-1zM6 1h1v1h-1zM11 1h1v1h-1zM14 1h1v1h-1zM16 1h2v1h-2zM19 1h2v1h-2zM2 2h1v1h-1zM6 2h3v1h-3zM11 2h1v1h-1zM14 2h1v1h-1zM16 2h1v1h-1zM18 2h1v1h-1zM20 2h1v1h-1zM2 3h1v1h-1zM6 3h1v1h-1zM11 3h3v1h-3zM16 3h1v1h-1zM20 3h1v1h-1zM2 4h1v1h-1zM6 4h1v1h-1zM11 4h1v1h-1zM13 4h1v1h-1zM16 4h1v1h-1zM20 4h1v1h-1zM2 5h1v1h-1zM6 5h4v1h-4zM11 5h1v1h-1zM14 5h1v1h-1zM16 5h1v1h-1zM20 5h1v1h-1z"/><path fill="#87d787" d="M22 0h3v1h-3zM27 0h4v1h-4zM33 0h3v1h-3zM37 0h1v1h-1zM40 0h1v1h-1zM22 1h1v1h-1zM25 1h1v1h-1zM27 1h1v1h-1zM32 1h1v1h-1zM37 1h1v1h-1zM39 1h1v1h-1zM22 2h1v1h-1zM25 2h1v1h-1zM27 2h3v1h-3zM32 2h1v1h-1zM37 2h2v1h-2zM22 3h1v1h-1zM25 3h1v1h-1zM27 3h1v1h-1zM32 3h1v1h-1zM37 3h1v1h-1zM39 3h1v1h-1zM22 4h1v1h-1zM25 4h1v1h-1zM27 4h1v1h-1zM32 4h1v1h-1zM37 4h1v1h-1zM40 4h1v1h-1zM22 5h3v1h-3zM27 5h4v1h-4zM33 5h3v1h-3zM37 5h1v1h-1zM40 5h1v1h-1z"/></svg></h1>
-      <p class="lead">Run, watch and ship every local project from one terminal.</p>
-    </div>
-  </div>
+  <h1>termdeck</h1>
+  <p class="what">A terminal app that lists the projects on your machine and lets you start, commit and open any of them with one key.</p>
+  <pre>npm install -g termdeck-cli</pre>
 
-  <div class="install">
-    <code id="cmd">npm install -g termdeck-cli</code>
-    <button type="button" id="copy">Copy</button>
-    <a href="https://github.com/barigalasunil/termdeck">Source on GitHub</a>
-  </div>
-
-  <img class="shot" src="screenshot.png" width="2152" height="1352" alt="TermDeck showing eleven projects, two running dev servers, git details for the selected project and a live log pane">
-
-  <h2>The keys you will use most</h2>
-  <ul class="keys">
-    <li><kbd>r</kbd> run the dev server</li>
-    <li><kbd>X</kbd> stop it</li>
-    <li><kbd>g</kbd> commit and push</li>
-    <li><kbd>e</kbd> open in your editor</li>
-    <li><kbd>c</kbd> start Claude Code</li>
-    <li><kbd>x</kbd> start Codex</li>
-    <li><kbd>/</kbd> search projects</li>
-    <li><kbd>z</kbd> zoom the logs</li>
-    <li><kbd>?</kbd> see every key</li>
+  <ul class="hand" aria-label="Main shortcuts">
+    <li style="--i:-3.5"><b>r</b><span>run the dev server</span></li>
+    <li style="--i:-2.5"><b>e</b><span>open the editor</span></li>
+    <li style="--i:-1.5"><b>g</b><span>commit and push</span></li>
+    <li style="--i:-.5"><b>s</b><span>change status</span></li>
+    <li style="--i:.5"><b>c</b><span>Claude Code</span></li>
+    <li style="--i:1.5"><b>x</b><span>Codex</span></li>
+    <li style="--i:2.5"><b>/</b><span>find a project</span></li>
+    <li style="--i:3.5"><b>z</b><span>zoom the logs</span></li>
   </ul>
+
+  <img src="screenshot.png" width="2152" height="1280" alt="termdeck in a terminal: a list of projects on the left, details and live server logs on the right">
+
+  <div class="notes">
+    <p>Point it at the folder you keep your code in. Anything with a <code>.git</code> or a <code>package.json</code> shows up in the list, including folders you add later.</p>
+    <p>Dev servers run inside it, so you can have three going without three terminal tabs. If one crashes it is started again, up to three times.</p>
+    <p>Coding agents open in their own window, already in the right folder.</p>
+    <p>There is no account and no telemetry. The only thing it contacts by itself is npm, to keep itself up to date, and <code>--no-update</code> turns that off.</p>
+  </div>
 </main>
 <footer>
-  <a href="https://www.npmjs.com/package/termdeck-cli">npm</a>
-  <a href="https://github.com/barigalasunil/termdeck/issues">Report a bug</a>
-  <span>MIT licensed, made by Sunil</span>
+  <a href="https://github.com/barigalasunil/termdeck">Source</a>, <a href="https://www.npmjs.com/package/termdeck-cli">npm</a>, <a href="https://github.com/barigalasunil/termdeck/issues">bugs</a>. Made by Sunil. MIT.
 </footer>
-<script>
-const button = document.getElementById('copy');
-button.addEventListener('click', async () => {
-  const command = document.getElementById('cmd');
-  try {
-    await navigator.clipboard.writeText(command.textContent);
-    button.textContent = 'Copied';
-  } catch {
-    getSelection().selectAllChildren(command);
-    button.textContent = 'Selected';
-  }
-  setTimeout(() => { button.textContent = 'Copy'; }, 1600);
-});
-</script>
 </body>
 </html>

@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Launch screen: the three cards of the logo are dealt onto the table while
- * termdeck reads the git state of every project. The bar tracks that real work.
+ * Launch screen: three cards are dealt while termdeck reads the git state of every
+ * project, which is what the bar counts.
  *
  * It closes when the work is done (never before the deal animation has played),
  * after MAX_MS at the latest, or on any key. Whatever is still loading then
@@ -10,7 +10,7 @@
  */
 
 const blessed = require('blessed');
-const { COLORS, MARK, DEAL_MS, markFrame, wordmarkGrid, gridToTags } = require('./brand');
+const { MARK, DEAL_MS, markFrame, wordmarkGrid, gridToTags } = require('./brand');
 
 const FRAME_MS = 50;
 const MIN_MS = DEAL_MS + 500;
@@ -22,15 +22,15 @@ function showSplash(screen, { total = 0, label = 'reading git state', version = 
   let done = 0;
   let closed = false;
 
-  const root = blessed.box({ parent: screen, top: 0, left: 0, width: '100%', height: '100%', style: { bg: COLORS.ink } });
+  const root = blessed.box({ parent: screen, top: 0, left: 0, width: '100%', height: '100%', style: { bg: 'default' } });
   const roomy = screen.rows >= 20 && screen.cols >= 46;
   const markRows = MARK.height / 2;
   const height = (roomy ? markRows + 2 : 0) + 3 + 3;
   const stage = blessed.box({
-    parent: root, top: 'center', left: 'center', width: BAR_WIDTH + 2, height, style: { bg: COLORS.ink },
+    parent: root, top: 'center', left: 'center', width: BAR_WIDTH + 2, height, style: { bg: 'default' },
   });
   const line = (top, rows, width) => blessed.box({
-    parent: stage, top, left: 'center', width, height: rows, tags: true, style: { bg: COLORS.ink, fg: COLORS.text },
+    parent: stage, top, left: 'center', width, height: rows, tags: true, style: { bg: 'default', fg: 'default' },
   });
   const mark = roomy ? line(0, markRows, MARK.width) : null;
   const wordTop = roomy ? markRows + 2 : 0;
@@ -44,7 +44,7 @@ function showSplash(screen, { total = 0, label = 'reading git state', version = 
     if (mark) mark.setContent(gridToTags(markFrame(elapsed)).join('\n'));
     const ratio = total ? Math.min(1, done / total) : 1;
     const filled = Math.round(BAR_WIDTH * Math.min(ratio, elapsed / DEAL_MS));
-    bar.setContent(`{${COLORS.live}-fg}${'\u2501'.repeat(filled)}{/}{#444444-fg}${'\u2501'.repeat(BAR_WIDTH - filled)}{/}`);
+    bar.setContent(`${'\u2501'.repeat(filled)}{#585858-fg}${'\u2501'.repeat(BAR_WIDTH - filled)}{/}`);
     const left = total ? `${label} ${Math.min(done, total)}/${total}` : label;
     caption.setContent(left + `v${version}`.padStart(Math.max(1, BAR_WIDTH - left.length)));
     root.setFront();

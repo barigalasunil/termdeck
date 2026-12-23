@@ -112,7 +112,20 @@ const URL_RE = /https?:\/\/[^\s"'`<>()[\]{}|\\^]+/gi;
 const HOST_PORT_RE = /\b(localhost|127\.0\.0\.1|0\.0\.0\.0)\s*:\s*(\d{2,5})\b/i;
 // Last-resort: "Port 3000", "port: 5173", "using port 8080".
 const PORT_RE = /\bport\b[^\d\n]{0,24}?(\d{2,5})\b/i;
-const LOCAL_HOSTS = /(^|\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|$)/i;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]']);
+
+/**
+ * Only a URL whose real host is this machine may be opened in the browser.
+ * Matching on text is not enough: `http://localhost:3000@evil.example` is not local.
+ */
+function isLocalUrl(value) {
+  try {
+    const url = new URL(value);
+    return LOCAL_HOSTS.has(url.hostname) && !url.username && !url.password;
+  } catch (_) {
+    return false;
+  }
+}
 
 /** `http://0.0.0.0:3000/` -> `http://localhost:3000`. */
 function normalizeLocalUrl(url) {
@@ -135,9 +148,12 @@ function extractLocalUrl(text) {
   if (urls) {
     for (const raw of urls) {
       const candidate = raw.replace(/[.,;:)\]}'"`]+$/, '');
-      if (LOCAL_HOSTS.test(candidate)) return normalizeLocalUrl(candidate);
+      if (isLocalUrl(candidate)) return normalizeLocalUrl(candidate);
     }
   }
+
+  // A line that only has remote links must not fall through to the guesses below.
+  if (urls) return null;
 
   const hostPort = clean.match(HOST_PORT_RE);
   if (hostPort) return normalizeLocalUrl(`http://${hostPort[1]}:${hostPort[2]}`);
@@ -176,6 +192,7 @@ function which(bin, env = process.env) {
   const hasExt = path.extname(bin) !== '';
 
   for (const dir of dirs) {
+    if (!path.isAbsolute(dir)) continue; // `.` on PATH would search project folders
     for (const ext of hasExt ? [''] : exts) {
       const candidate = path.join(dir, bin + ext);
       try {
@@ -261,6 +278,7 @@ module.exports = {
   formatTimestamp,
   normalizeLocalUrl,
   extractLocalUrl,
+  isLocalUrl,
   splitLines,
   which,
   shellQuote,

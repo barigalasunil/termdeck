@@ -111,13 +111,13 @@ async function main() {
     assert.strictEqual([...bannerText.split('\n')[0].replace(/\u001b\[[^m]*m/g, '')].length, 41, 'wordmark is 41 cols');
     const firstRow = widgets.projectList.ritems[0];
     assert.ok(firstRow.includes('fake-app'), firstRow);
-    assert.ok(firstRow.includes('{#87d787-fg}●{/#87d787-fg}'), firstRow);
+    assert.ok(firstRow.includes('{green-fg}●{/green-fg}'), firstRow);
 
     // 2. The selected project card shows name, status and description.
     const cardText = widgets.card.getContent();
     assert.ok(cardText.includes('●'), 'status dot in the card');
     assert.ok(cardText.includes('fake-app'), cardText);
-    assert.ok(cardText.includes('LIVE'), cardText);
+    assert.ok(cardText.includes('live'), cardText);
     assert.ok(cardText.includes('fixture dev server'), cardText);
 
     widgets.projectList.select(1);
@@ -143,7 +143,7 @@ async function main() {
     widgets.projectList.select(1);
     await sleep(200);
     assert.ok(widgets.card.getContent().includes('ghost-app'), widgets.card.getContent());
-    assert.ok(widgets.card.getContent().includes('EXPERIMENTAL'), widgets.card.getContent());
+    assert.ok(widgets.card.getContent().includes('experimental'), widgets.card.getContent());
 
     const title = widgets.header;
     assert.ok(Math.abs(title.left - (120 - title.left - title.width)) <= 1, 'title is centred');
@@ -192,6 +192,18 @@ async function main() {
     assert.strictEqual(widgets.logBox.width, 120, 'zoomed output is full width');
     await pressKey('z', { name: 'z', full: 'z' });
     assert.ok(widgets.logBox.width < 120 && !widgets.projectList.hidden, 'zoom toggles back');
+
+    // 5g. D asks before taking a project off the list; p opens the folders panel.
+    widgets.projectList.select(1);
+    await pressKey('D', { name: 'd', shift: true, full: 'S-d' });
+    const question = controller.screen.children[controller.screen.children.length - 1];
+    assert.ok(/y.*yes.*n.*no/.test(question.getScreenLines().join(' ')), 'the answer keys are visible');
+    await pressKey('n', { name: 'n', full: 'n' });
+    assert.strictEqual(controller.filteredProjects().length, 2, 'n keeps the project');
+    await pressKey('p', { name: 'p', full: 'p' });
+    await pressKey('q', { name: 'q', full: 'q' });
+    assert.strictEqual(controller.screen.focused, widgets.projectList, 'closing the panel does not quit');
+    widgets.projectList.select(0);
 
     // 6. CTA 2/3 build a real terminal command but are not executed here.
     const { openInNewTerminal } = require('../src/terminal');

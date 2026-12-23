@@ -80,8 +80,8 @@ function expandHome(value) {
 /** Normalise one project entry, filling in safe defaults. */
 function normalizeProject(raw, root) {
   if (!raw) return null;
-  // Relative paths (e.g. `hyperion-core` in the sample dataset) are resolved
-  // against the config root so they become `~/dev/projects/hyperion-core`.
+  // Relative paths (e.g. `portfolio` in the sample dataset) are resolved
+  // against the config root so they become `~/dev/projects/portfolio`.
   const projectPath = raw.path
     ? path.isAbsolute(raw.path)
       ? path.resolve(raw.path)
@@ -163,8 +163,10 @@ function loadConfigFromPath(file, { onWarn = () => {} } = {}) {
     autoRestart: parsed.autoRestart !== false,
     demoMode: parsed.demoMode === true,
     projects: parsed.projects.map((p) => normalizeProject(p, root)).filter(Boolean),
-    discoveryRoots: parsed.discovery_roots || [],
-    discoveryIntervalMinutes: parsed.discovery_interval_minutes !== undefined ? parsed.discovery_interval_minutes : 30,
+    discoveryRoots: Array.isArray(parsed.discovery_roots) ? parsed.discovery_roots.map((dir) => path.resolve(expandHome(dir))) : [],
+    // 0 means never.
+    discoveryIntervalMinutes: Number(parsed.discovery_interval_minutes) >= 0 ? Number(parsed.discovery_interval_minutes) : 30,
+    hidden: Array.isArray(parsed.hidden) ? parsed.hidden.map((p) => normalizeProject(p, root)).filter(Boolean) : [],
   };
 }
 
@@ -201,6 +203,101 @@ function pickOverrides(project) {
   return overrides;
 }
 
+/** The fields of a project that go into the config file. */
+function storedProject(p) {
+  return {
+    name: p.name,
+    path: p.path,
+    status: p.status,
+    info: p.info,
+    missingSince: p.missingSince,
+    ...pickOverrides(p),
+  };
+}
+
+/** Every folder that is scanned for projects, the main one first. */
+function projectFolders(config) {
+  return [...new Set([config.root, ...(config.discoveryRoots || [])].filter(Boolean))];
+}
+
+/** A list entry for a folder that was just found on disk. */
+function newProject(entry) {
+  return {
+    name: entry.name,
+    path: entry.path,
+    status: 'pend',
+    info: '',
+    port: detectPort(entry.path),
+    packageManager: detectPackageManager(entry.path),
+  };
+}
+
+/**
+ * Start scanning `input` and list the projects inside it. A path that is itself
+ * a project is added on its own. Changes `config`; the caller saves it.
+ * @returns {{added: string[], folder: string}|{error: string}}
+ */
+function addProjectFolder(config, input) {
+  const folder = resolveUserPath(input);
+  if (!folder) return { error: 'Type the path of a folder.' };
+  if (!isDirectory(folder)) return { error: `There is no folder at ${folder}` };
+  if (projectFolders(config).includes(folder)) return { error: 'That folder is already on the list.' };
+
+  let inside;
+  try {
+    inside = scanProjectCandidates(folder);
+  } catch (err) {
+    return { error: err.message };
+  }
+  const single = !inside.length && isProjectFolder(folder);
+  if (!inside.length && !single) return { error: 'No projects in there (looked for .git or package.json).' };
+
+  const found = single ? [{ name: path.basename(folder), path: folder }] : inside;
+  const known = new Set(config.projects.map((p) => p.path));
+  const hidden = config.hidden || [];
+  // Naming a project's own path is a clear request to have it back.
+  if (single) config.hidden = hidden.filter((p) => p.path !== folder);
+  else hidden.forEach((p) => known.add(p.path));
+  const added = found.filter((entry) => !known.has(entry.path)).map(newProject);
+  config.projects.push(...added);
+  if (!single) {
+    if (config.root) config.discoveryRoots = [...(config.discoveryRoots || []), folder];
+    else config.root = folder;
+  }
+  return { added: added.map((p) => p.name), folder };
+}
+
+/** Projects that are on the list because of `folder`. */
+function projectsIn(config, folder) {
+  return config.projects.filter((p) => path.dirname(p.path) === folder);
+}
+
+/** Stop scanning `folder` and drop its projects from the list. Files are not touched. */
+function removeProjectFolder(config, folder) {
+  const rest = projectFolders(config).filter((dir) => dir !== folder);
+  if (!rest.length) return { error: 'This is the only folder. Add another one first.' };
+  const gone = new Set(projectsIn(config, folder));
+  config.projects.splice(0, config.projects.length, ...config.projects.filter((p) => !gone.has(p)));
+  config.hidden = (config.hidden || []).filter((p) => path.dirname(p.path) !== folder);
+  [config.root, ...config.discoveryRoots] = rest;
+  return { removed: gone.size };
+}
+
+/** Take a project off the list and remember that, so scanning won't re-add it. */
+function hideProject(config, project) {
+  const index = config.projects.indexOf(project);
+  if (index < 0) return false;
+  config.projects.splice(index, 1);
+  config.hidden = [...(config.hidden || []).filter((p) => p.path !== project.path), project];
+  return true;
+}
+
+/** Put a removed project back as it was. */
+function unhideProject(config, project) {
+  config.hidden = (config.hidden || []).filter((p) => p.path !== project.path);
+  if (!config.projects.some((p) => p.path === project.path)) config.projects.push(project);
+}
+
 function saveConfig(config) {
   const file = getConfigPath();
   const now = new Date().toISOString();
@@ -216,15 +313,9 @@ function saveConfig(config) {
     createdAt: config.createdAt || now,
     updatedAt: now,
     discovery_roots: config.discoveryRoots || [],
-    discovery_interval_minutes: config.discoveryIntervalMinutes || 30,
-    projects: config.projects.map((p) => ({
-      name: p.name,
-      path: p.path,
-      status: p.status,
-      info: p.info,
-      missingSince: p.missingSince,
-      ...pickOverrides(p),
-    })),
+    discovery_interval_minutes: config.discoveryIntervalMinutes == null ? 30 : config.discoveryIntervalMinutes,
+    projects: config.projects.map(storedProject),
+    hidden: (config.hidden || []).map(storedProject),
   };
   // A custom TERMDECK_CONFIG may point into a directory that does not exist yet.
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -401,44 +492,29 @@ function isDirectory(target) {
 }
 
 /**
- * Silent auto-discovery: shallow-scan `config.root` for project folders (a
- * `.git` directory or a `package.json` manifest) and return the ones that are
- * not in the config yet, with quiet defaults so they never clutter the Live
- * view (status `pend`, auto-detected port and package manager).
+ * Look through every project folder for projects that are not on the list yet.
+ * Existing entries are never changed, projects the user removed stay removed,
+ * and an unreadable folder just finds nothing.
  *
- * Runs on every dashboard launch. Deliberately shallow (no git parsing here;
- * that happens lazily when the user selects the project in the UI) and
- * deliberately non-destructive: existing entries are returned untouched, so a
- * deleted folder never removes anything from the config.
- *
- * Never throws: an unreadable or missing root simply discovers nothing.
- *
- * @param {{root?: string, projects?: object[]}} config
- * @returns {{added: object[], projects: object[]}} the new entries and the
- *   merged list (existing projects first, new ones appended in name order).
+ * @returns {{added: object[], projects: object[]}} new entries and the merged list
  */
 function autoDiscoverProjects(config) {
   const existing = Array.isArray(config && config.projects) ? config.projects : [];
-  const known = new Set(existing.map((p) => p.path));
-
-  let candidates;
-  try {
-    candidates = scanProjectCandidates(config.root);
-  } catch (_) {
-    return { added: [], projects: existing };
+  const known = new Set([...existing, ...((config && config.hidden) || [])].map((p) => p.path));
+  const added = [];
+  for (const folder of projectFolders(config || {})) {
+    let candidates = [];
+    try {
+      candidates = scanProjectCandidates(folder);
+    } catch (_) {
+      /* unplugged drive, deleted folder */
+    }
+    for (const entry of candidates) {
+      if (known.has(entry.path)) continue;
+      known.add(entry.path);
+      added.push(newProject(entry));
+    }
   }
-
-  const added = candidates
-    .filter((entry) => !known.has(entry.path))
-    .map((entry) => ({
-      name: entry.name,
-      path: entry.path,
-      status: 'pend',
-      info: '',
-      port: detectPort(entry.path),
-      packageManager: detectPackageManager(entry.path),
-    }));
-
   return { added, projects: added.length ? [...existing, ...added] : existing };
 }
 
@@ -593,7 +669,15 @@ async function runSetupWizard({ existing = null, stdout = process.stdout } = {})
     autoRestart: existing ? existing.autoRestart !== false : true,
     createdAt: existing && existing.createdAt,
     projects: mergedProjects,
+    discoveryRoots: (existing && existing.discoveryRoots) || [],
+    discoveryIntervalMinutes: existing ? existing.discoveryIntervalMinutes : 30,
+    hidden: [],
   };
+  // Whatever was left unticked stays off the list instead of being discovered again.
+  const listed = new Set(mergedProjects.map((p) => p.path));
+  const unticked = scanProjectCandidates(finalRoot).filter((entry) => !listed.has(entry.path)).map(newProject);
+  const before = ((existing && existing.hidden) || []).filter((p) => !listed.has(p.path) && !unticked.some((u) => u.path === p.path));
+  config.hidden = [...before, ...unticked];
 
   const { save } = await inquirer.prompt([
     {
@@ -634,6 +718,12 @@ module.exports = {
   mergeWizardProjects,
   isProjectFolder,
   isDirectory,
+  projectFolders,
+  addProjectFolder,
+  projectsIn,
+  removeProjectFolder,
+  hideProject,
+  unhideProject,
   resolveUserPath,
   expandHome,
   homePath,

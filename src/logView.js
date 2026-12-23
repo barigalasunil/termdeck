@@ -3,7 +3,7 @@
 /**
  * Scrollable log pane.
  *
- * Wraps a blessed-contrib `log` widget (which is a blessed `List`) and adds:
+ * Wraps a blessed `List` and adds:
  *  - batched writes (dev servers can emit hundreds of lines per second and
  *    rebuilding the widget on every single line is far too slow),
  *  - follow-the-tail behaviour,
@@ -20,7 +20,7 @@ const DEFAULT_MAX_LINES = 500;
 
 class LogView {
   /**
-   * @param {object} widget  blessed-contrib log widget
+   * @param {object} widget  blessed list
    * @param {object} [options]
    * @param {number} [options.maxLines]      history size
    * @param {number} [options.flushInterval] ms between repaints

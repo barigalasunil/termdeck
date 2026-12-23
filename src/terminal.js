@@ -42,7 +42,8 @@ function buildTerminalCandidates({ cwd, command, platform = process.platform }) 
     candidates.push({
       id: 'windows-terminal',
       bin: 'wt.exe',
-      args: ['-d', cwd, 'cmd', '/k', command],
+      // wt splits its arguments on `;`, so a folder called `a;calc` would run calc.
+      args: ['-d', cwd.replace(/;/g, '\\;'), 'cmd', '/k', command.replace(/;/g, '\\;')],
       available: Boolean(which('wt.exe')),
     });
 

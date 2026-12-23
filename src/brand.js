@@ -1,36 +1,26 @@
 'use strict';
 
 /**
- * The termdeck brand, as pixels.
- *
- * The mark is a deck of three project cards, one per status colour (live, exp,
- * pend), with a shell prompt on the front card. Everything is drawn on one
- * small pixel grid so the terminal splash (half-block characters) and the
- * SVG/PNG files (see scripts/build-brand.js) are the exact same picture.
+ * The launch-screen logo: a hand of three cards, drawn on a small pixel grid
+ * and printed with half-block characters. The image files in assets/ are the
+ * full-size drawing of the same hand.
  */
 
-const COLORS = {
-  ink: '#121212',
-  live: '#87d787',
-  exp: '#ffd75f',
-  pend: '#87afd7',
-  text: '#dadada',
-};
+const COLORS = { face: '#eeeeee', back: '#d70000', pip: '#262626' };
 
-const MARK = { width: 18, height: 16, card: { width: 12, height: 10 } };
+const MARK = { width: 20, height: 14, card: { width: 10, height: 14 } };
 
 /** Back to front, the order in which the cards are dealt. */
 const CARDS = [
-  { key: 'pend', x: 6, y: 0 },
-  { key: 'exp', x: 3, y: 3 },
-  { key: 'live', x: 0, y: 6 },
+  { x: 10, color: COLORS.back },
+  { x: 5, color: COLORS.back },
+  { x: 0, color: COLORS.face },
 ];
 
-/** Prompt pixels, relative to the front card. */
-const CHEVRON = [
-  [2, 2], [3, 2], [3, 3], [4, 3], [4, 4], [5, 4], [3, 5], [4, 5], [2, 6], [3, 6],
-];
-const CURSOR = [[7, 7], [8, 7], [9, 7]];
+/** A `T` in the corner, where a playing card has its rank. */
+const INDEX = [[1, 1], [2, 1], [3, 1], [2, 2], [2, 3], [2, 4]];
+/** The pip is a terminal cursor. */
+const PIP = [5, 6, 7].flatMap((x) => [7, 8, 9, 10, 11].map((y) => [x, y]));
 
 const GLYPHS = {
   T: ['11111', '00100', '00100', '00100', '00100', '00100'],
@@ -45,52 +35,39 @@ const GLYPHS = {
 const emptyGrid = (width, height) => Array.from({ length: height }, () => Array(width).fill(null));
 
 /**
- * The mark as a grid of colour strings (null = transparent).
- * @param {object} [options]
- * @param {number[]} [options.lift]  rows each card sits above its resting place
- *   (null hides the card), back to front — used by the deal animation
- * @param {boolean} [options.prompt] draw the chevron
- * @param {boolean} [options.cursor] draw the cursor
+ * The hand as a grid of colours (null = transparent). `lift` says how many rows
+ * each card is above its place, back to front; null leaves the card out.
  */
-function markGrid({ lift = [0, 0, 0], prompt = true, cursor = true } = {}) {
-  const grid = emptyGrid(MARK.width, MARK.height);
+function markGrid({ lift = [0, 0, 0], pip = true } = {}) {
   const { width, height } = MARK.card;
+  const grid = emptyGrid(MARK.width, MARK.height);
   const put = (x, y, value) => {
     if (y >= 0 && y < MARK.height && x >= 0 && x < MARK.width) grid[y][x] = value;
   };
-
   CARDS.forEach((card, index) => {
     if (lift[index] == null) return;
-    const top = card.y - lift[index];
-    // One transparent pixel above and to the right keeps the cards apart.
-    for (let y = -1; y < height; y += 1) {
+    for (let y = 0; y < height; y += 1) {
+      // The extra column is the gap to the card behind.
       for (let x = 0; x <= width; x += 1) {
-        const edge = y < 0 || x === width;
         const corner = (x === 0 || x === width - 1) && (y === 0 || y === height - 1);
-        if (corner && !edge) {
-          // Rounded corner: clear it only where it would touch the card behind.
-          if (y === 0 || x === width - 1) put(card.x + x, top + y, null);
-        } else put(card.x + x, top + y, edge ? null : COLORS[card.key]);
+        put(card.x + x, y - lift[index], corner || x === width ? null : card.color);
       }
     }
   });
-
   if (lift[2] != null) {
-    const front = CARDS[2];
-    const ink = (pixels) => pixels.forEach(([x, y]) => put(front.x + x, front.y - lift[2] + y, COLORS.ink));
-    if (prompt) ink(CHEVRON);
-    if (cursor) ink(CURSOR);
+    INDEX.forEach(([x, y]) => put(x, y - lift[2], COLORS.back));
+    if (pip) PIP.forEach(([x, y]) => put(x, y - lift[2], COLORS.pip));
   }
   return grid;
 }
 
-/** TERMDECK as a 6-pixel-high grid, second word in the accent colour. */
-function wordmarkGrid({ color = COLORS.text, accent = COLORS.live, split = 4 } = {}) {
+/** TERMDECK as a 6-pixel-high grid. */
+function wordmarkGrid() {
   const rows = Array.from({ length: 6 }, () => []);
   [...'TERMDECK'].forEach((letter, index) => {
     if (index) rows.forEach((row) => row.push(null));
     GLYPHS[letter].forEach((bits, y) => {
-      for (const bit of bits) rows[y].push(bit === '1' ? (index < split ? color : accent) : null);
+      for (const bit of bits) rows[y].push(bit === '1' ? 'default' : null);
     });
   });
   return rows;
@@ -115,28 +92,19 @@ function gridToTags(grid) {
   return lines;
 }
 
-/** Milliseconds until every card is on the table and the prompt is showing. */
+/** Milliseconds until all three cards are down. */
 const DEAL_MS = 720;
 
-/** The mark at `elapsed` ms: cards drop in one by one, then the cursor blinks. */
+/** The mark at `elapsed` ms: the cards drop in one by one. */
 function markFrame(elapsed) {
   const lift = CARDS.map((_, index) => {
     const t = (elapsed - index * 160) / 260;
     if (t <= 0) return null;
     if (t >= 1) return 0;
-    return Math.round(8 * (1 - t) ** 3);
+    return Math.round(10 * (1 - t) ** 3);
   });
-  return markGrid({
-    lift,
-    prompt: elapsed >= 620,
-    cursor: elapsed >= DEAL_MS && Math.floor((elapsed - DEAL_MS) / 400) % 2 === 0,
-  });
+  // Then the cursor blinks.
+  return markGrid({ lift, pip: elapsed < DEAL_MS || Math.floor((elapsed - DEAL_MS) / 400) % 2 === 0 });
 }
 
-/** One-line loader: the same three cards, shuffling. */
-function spinnerFrame(tick) {
-  const keys = ['live', 'exp', 'pend'];
-  return keys.map((key, index) => (index === tick % 3 ? `{${COLORS[key]}-fg}\u25b0{/}` : '{#585858-fg}\u25b1{/}')).join('');
-}
-
-module.exports = { COLORS, MARK, CARDS, CHEVRON, CURSOR, DEAL_MS, markGrid, wordmarkGrid, gridToTags, markFrame, spinnerFrame };
+module.exports = { COLORS, MARK, DEAL_MS, markGrid, wordmarkGrid, gridToTags, markFrame };

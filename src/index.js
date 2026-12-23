@@ -28,7 +28,7 @@ const { getConfigPath, configExists, loadConfig, loadConfigFromPath, runSetupWiz
 const DEMO_CONFIG_PATH = path.join(__dirname, '..', 'sample-config.json');
 
 const HELP = `
-  termdeck - a terminal dashboard for your local dev projects
+  termdeck - run and manage your local projects from the keyboard
 
   Usage
     $ termdeck [options]
@@ -59,6 +59,8 @@ const HELP = `
     /                 Search by name (regex); esc clears it
     1-6               Filter: all / live / exp / pend / unknown / scrap
     F5                Rescan for new projects
+    p                 Project folders, auto refresh, removed projects
+    D or del          Take a project off the list (files are kept)
     ?                 Show every key
     q                 Quit (stops every dev server it started)
 
@@ -205,14 +207,7 @@ async function main(argv = process.argv.slice(2)) {
 
   if (needsTTY('render the dashboard')) return 1;
 
-  // --scan remembers the scanned root alongside any others.
-  config.discoveryRoots = config.discoveryRoots || [];
-  if (args.scan && config.root && !config.discoveryRoots.includes(config.root)) {
-    config.discoveryRoots.push(config.root);
-    try { saveConfig(config); } catch (_) { /* best effort */ }
-  }
-
-  // Silent auto-discovery: shallow-scan the configured root on every launch
+  // Silent auto-discovery: shallow-scan the project folders on every launch
   // and fold any new project folders into the config. This is sync and fast
   // (one readdir + a couple of stats per folder, no git parsing), never
   // prompts, and never removes anything. The only feedback is a transient
@@ -226,7 +221,7 @@ async function main(argv = process.argv.slice(2)) {
         config.projects = discovered.projects;
         const names = discovered.added.map((p) => p.name).join(', ');
         const count = discovered.added.length;
-        bootStatus = `\u2728 Discovered and added ${count} new project${count === 1 ? '' : 's'}: ${names}`;
+        bootStatus = `Added ${count} new project${count === 1 ? '' : 's'}: ${names}`;
         try {
           saveConfig(config);
         } catch (_) {

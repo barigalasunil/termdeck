@@ -226,7 +226,7 @@ test('loadConfigFromPath expands ~ roots and normalises the demo dataset', () =>
   assert.strictEqual(config.projects.length, 14, 'fourteen demo projects');
   const live = config.projects.filter((p) => p.status === 'live').length;
   assert.strictEqual(live, 6);
-  assert.strictEqual(config.projects[0].path, path.join(os.homedir(), 'dev', 'projects', 'hyperion-core'));
+  assert.strictEqual(config.projects[0].path, path.join(os.homedir(), 'dev', 'projects', 'portfolio'));
   assert.ok(config.projects[0].stack.includes('Next.js'), 'v2 fields survive normalisation');
 });
 
@@ -811,11 +811,90 @@ test('commitAndPush runs add, commit, and push sequentially', () => {
   assert.strictEqual(result.fileCount, 1);
   assert.deepStrictEqual(calls.map((args) => args.slice(0, 2)), [
     ['status', '--porcelain'],
+    ['ls-files', '--others'],
     ['add', '.'],
     ['commit', '-m'],
     ['push'],
     ['diff', '--name-only'],
   ]);
+});
+
+test('folders and removed projects', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'termdeck-folders-'));
+  const make = (...parts) => {
+    const dir = path.join(base, ...parts);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+    return dir;
+  };
+  const previous = process.env.TERMDECK_CONFIG;
+  process.env.TERMDECK_CONFIG = path.join(base, 'config.json');
+  const names = (config) => config.projects.map((p) => p.name).sort();
+  try {
+    make('one', 'a'); make('one', 'b'); make('two', 'c');
+    const lone = make('lone');
+    fs.mkdirSync(path.join(base, 'empty'));
+    let config = { root: path.join(base, 'one'), projects: [], discoveryIntervalMinutes: 0 };
+    config.projects = configModule.autoDiscoverProjects(config).projects;
+    assert.deepStrictEqual(names(config), ['a', 'b']);
+
+    // A removed project is not rediscovered, also after a save and load.
+    config.projects.find((p) => p.name === 'b').status = 'live';
+    configModule.hideProject(config, config.projects.find((p) => p.name === 'b'));
+    configModule.saveConfig(config);
+    config = configModule.loadConfig();
+    assert.deepStrictEqual(names(config), ['a']);
+    assert.strictEqual(configModule.autoDiscoverProjects(config).added.length, 0);
+    assert.strictEqual(config.discoveryIntervalMinutes, 0, 'off is kept');
+    configModule.unhideProject(config, config.hidden[0]);
+    assert.strictEqual(config.projects.find((p) => p.name === 'b').status, 'live', 'comes back as it was');
+
+    // Adding, then dropping the first folder is how you switch.
+    assert.ok(configModule.addProjectFolder(config, path.join(base, 'nope')).error);
+    assert.ok(configModule.addProjectFolder(config, path.join(base, 'empty')).error);
+    assert.ok(configModule.addProjectFolder(config, path.join(base, 'one')).error);
+    assert.deepStrictEqual(configModule.addProjectFolder(config, path.join(base, 'two')).added, ['c']);
+    assert.deepStrictEqual(configModule.addProjectFolder(config, lone).added, ['lone']);
+    assert.strictEqual(configModule.removeProjectFolder(config, path.join(base, 'one')).removed, 2);
+    assert.deepStrictEqual(names(config), ['c', 'lone']);
+    assert.strictEqual(config.root, path.join(base, 'two'));
+    assert.ok(configModule.removeProjectFolder(config, config.root).error, 'the last folder stays');
+    assert.ok(fs.existsSync(path.join(base, 'one', 'a', 'package.json')), 'files are untouched');
+    make('two', 'later');
+    assert.deepStrictEqual(configModule.autoDiscoverProjects(config).added.map((p) => p.name), ['later']);
+  } finally {
+    if (previous === undefined) delete process.env.TERMDECK_CONFIG;
+    else process.env.TERMDECK_CONFIG = previous;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('commitAndPush refuses to push a new secret file', () => {
+  const calls = [];
+  const git = (args) => {
+    calls.push(args[0]);
+    if (args[0] === 'status') return '?? .env';
+    if (args[0] === 'ls-files') return 'src/a.js\n.env\napi/.env.local';
+    return '';
+  };
+  const result = projectManager.commitAndPush('/fake', 'feat: x', { git });
+  assert.strictEqual(result.ok, false);
+  assert.ok(result.error.includes('.env, api/.env.local'), result.error);
+  assert.ok(!calls.includes('add'), 'nothing was staged');
+  assert.deepStrictEqual(projectManager.findSecretFiles(['.env.example', 'src/keyboard.js', 'environment.ts', 'monkey.js']), []);
+});
+
+test('only URLs whose host is this machine count as local', () => {
+  const { extractLocalUrl } = require('../src/util');
+  assert.strictEqual(extractLocalUrl('ready http://localhost:3000@evil.example/x'), null);
+  assert.strictEqual(extractLocalUrl('see https://evil.example//localhost/'), null);
+  assert.strictEqual(extractLocalUrl('Local: http://127.0.0.1:5173/'), 'http://127.0.0.1:5173');
+});
+
+test('a semicolon in a folder name cannot start a second wt command', () => {
+  const { buildTerminalCandidates } = require('../src/terminal');
+  const [wt] = buildTerminalCandidates({ cwd: 'D:\\a;calc', command: 'code .', platform: 'win32' });
+  assert.strictEqual(wt.args[1], 'D:\\a\\;calc');
 });
 
 test('commitAndPush reports no changes and push failures', () => {
@@ -1237,7 +1316,7 @@ test('theme colours survive blessed at full 256-colour depth', () => {
   require('../src/dashboard');
   const { colors } = require('blessed');
   assert.strictEqual(colors.match('#87d787'), 114);
-  assert.strictEqual(colors.match('#121212'), 233);
+  assert.strictEqual(colors.match('#8a8a8a'), 245);
 });
 
 test('isNewer never treats an older registry version as an update', () => {
