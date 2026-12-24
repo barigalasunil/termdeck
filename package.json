@@ -1,6 +1,6 @@
 {
   "name": "termdeck-cli",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Terminal app that runs your local projects from the keyboard.",
   "keywords": [
     "cli",
